@@ -5,11 +5,11 @@ import Quickshell.Io
 //
 // Runs bin/manager-probe on an interval and parses its single
 // JSON status object: the fleet rows (built at probe time from
-// the monorepo manifest — or the bundled seed, and the object
-// says which), each row's installed state and honest status, and
-// this panel's own settings. The QML never invents state — a
-// field the probe could not read stays null and the surface
-// says so.
+// the fleet index — or the bundled seed, and the object says
+// which), each row's state computed from the cloned repo's
+// manifest against the installed manifest, and this panel's
+// own settings. The QML never invents state — a field the
+// probe could not read stays null and the surface says so.
 //
 // Path seam (UNVERIFIED in the real shell, same note as the
 // fleet's other probes): the script path is derived from this
@@ -72,7 +72,7 @@ Item {
   }
 
   // Convenience views over the raw status.
-  // "monorepo" | "seed" | "none" — the panel prints it verbatim.
+  // "super" | "seed" | "none" — the panel prints it verbatim.
   readonly property string source: status && status.source
     ? String(status.source) : "none"
   readonly property string sourceDetail: status && status.sourceDetail

@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+# Ghost Catalog: SOM-DOC-11027 | somacomarchy.manager | SoMaCoSF
 """somacomarchy.manager install/update: one plugin, end to end,
-from the fetched monorepo copy (founder law — the panel does all
+from the plugin's OWN repo (founder law — the panel does all
 of it; no terminal steps left for the operator).
 
-Steps (named, in order): check (fleet entry present, source
-manifest id matches, id-collision refusal), snapshot (a replaced
-install is copied to the state dir's backups/ — NEVER inside
-~/.config/omarchy/plugins, where a backup is a second manifest
-with the same id and breaks `omarchy plugin add`), copy, enable
-(`omarchy-shell shell rescanPlugins`, then `omarchy plugin
-enable <id>` — the by-hand enable route documented in the
-Tessera panel's README).
+Steps (named, in order): check (fleet entry present, repo
+named, the repo clone refreshed, the clone's manifest id
+verified against the fleet id, the fleet version claim verified
+against the clone, id-collision refusal, and the ahead refusal:
+an installed build newer than the repo is never overwritten),
+snapshot (a replaced install is copied to the state dir's
+backups/ — NEVER inside ~/.config/omarchy/plugins, where a
+backup is a second manifest with the same id and breaks
+`omarchy plugin add`), copy (the clone's root IS the plugin),
+enable (`omarchy-shell shell rescanPlugins`, then `omarchy
+plugin enable <id>` — the sequence `omarchy plugin add` itself
+runs after placing files).
 
 Progress lines on stdout, then exactly one final line:
   verdict: installed <Name> <version> — restart the shell to load it

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
-"""somacomarchy.manager fetch: clone or pull the fleet monorepo
-(SoMaCoSF/somacomarchy-plugins) into the plugin's state dir, so
-the manifest and the plugin copies the manager installs are on
-this machine. Prints ONE JSON result object; exit 0 on every
-handled path — failure is a field, with its reason.
+# Ghost Catalog: SOM-DOC-11027 | somacomarchy.manager | SoMaCoSF
+"""somacomarchy.manager fetch: clone or pull the fleet INDEX
+(the super repo SoMaCoSF/somacomarchy-plugins — fleet.json +
+README, no plugin code) into the plugin's state dir, then clone
+or pull every plugin's OWN repo beside it, so rows and installs
+read from local bytes. Prints ONE JSON result object (`ok`
+grades the index fetch; per-plugin clone outcomes ride in
+`plugins`); exit 0 on every handled path — failure is a field,
+with its reason.
 
 Usage: manager-fetch
 """

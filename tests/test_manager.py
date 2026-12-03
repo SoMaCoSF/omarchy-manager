@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-# Tests for somacomarchy.manager's logic: the fleet probe
-# (bin/manager-probe + bin/managerlib), the monorepo fetch
-# (against a real local git repo), the install/update path
-# (against fake omarchy / omarchy-shell verbs on PATH), and the
-# panel settings store (bin/manager-state). VM-side and headless:
-# no real Omarchy shell is involved. QML device rendering is not
-# covered here and is graded UNVERIFIED in BUILD.md.
+# Tests for somacomarchy.manager v0.1.1's logic: the fleet probe
+# (bin/manager-probe + bin/managerlib), the super-repo fetch
+# (against a real local git repo holding fleet.json only), the
+# per-plugin repo clones (real local git repos, one per plugin,
+# manifest at the root), the install/update path (against fake
+# omarchy / omarchy-shell verbs on PATH), and the panel settings
+# store (bin/manager-state). VM-side and headless: no real
+# Omarchy shell is involved. QML device rendering is not covered
+# here and is graded UNVERIFIED in BUILD.md.
+#
+# The safety property under test (SOM-DOC-11027): row state is
+# computed from the CLONED repo's manifest bytes against the
+# INSTALLED manifest bytes. fleet.json's version is a claim the
+# clone verifies; a disagreement is an unknown row with the
+# reason, never a verdict. An installed build ahead of its repo
+# (the founder's RYD branch build) is never overwritten.
 #
 # Run: python3 -m unittest discover -s tests -v
 
@@ -37,13 +46,20 @@ _spec2 = importlib.util.spec_from_loader("manager_probe", _loader2)
 probe = importlib.util.module_from_spec(_spec2)
 _loader2.exec_module(probe)
 
+TESSERA_NOTE = ("The repo currently serves v0.11.0; v0.12.0 is "
+                "the local tranche and lands in the repo when "
+                "the founder pushes it.")
+RYD_NOTE = ("The imbued build (v0.5.0: chat, update contract, "
+            "patch queue) lives on branch imbuement-first-class. "
+            "A default plugin add installs the default branch.")
 
-def write_plugin(base, dirname, pid, name, version):
-    path = os.path.join(base, dirname)
+
+def write_plugin_root(path, pid, name, version, manifest_id=None):
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "manifest.json"), "w",
               encoding="utf-8") as fh:
-        json.dump({"id": pid, "name": name, "version": version,
+        json.dump({"id": manifest_id or pid, "name": name,
+                   "version": version,
                    "kinds": ["service", "panel"], "keepLoaded": True,
                    "schemaVersion": 1,
                    "entryPoints": {"panel": "Panel.qml",
@@ -54,28 +70,28 @@ def write_plugin(base, dirname, pid, name, version):
     return path
 
 
-FLEET = [
-    {"id": "somacomarchy.tessera", "name": "Tessera",
-     "dir": "tessera-panel", "version": "0.12.0",
-     "canonicalRepo": "https://github.com/SoMaCoSF/omarchy-tessera",
-     "status": "DEVICE-PROVEN"},
-    {"id": "somacomarchy.conversation", "name": "Conversation",
-     "dir": "conversation-panel", "version": "0.1.0",
-     "canonicalRepo": None, "status": "BUILT"},
-    {"id": "somacomarchy.forma", "name": "Forma",
-     "dir": "forma-panel", "version": "0.2.0",
-     "canonicalRepo": None, "status": "BUILT"},
-]
-
-
 def git(*args, cwd=None):
     subprocess.run(["git"] + list(args), cwd=cwd, check=True,
                    capture_output=True, text=True)
 
 
+def git_repo(path):
+    git("init", "-q", cwd=path)
+    git("config", "user.email", "test@example.invalid", cwd=path)
+    git("config", "user.name", "Test", cwd=path)
+    git("add", "-A", cwd=path)
+    git("commit", "-qm", "init", cwd=path)
+
+
+def git_commit(path, message="change"):
+    git("add", "-A", cwd=path)
+    git("commit", "-qm", message, cwd=path)
+
+
 class EnvCase(unittest.TestCase):
-    """Base: isolated state/config dirs, a fake monorepo as a
-    real local git repo, and fake omarchy verbs on PATH."""
+    """Base: isolated state/config dirs, a super repo (fleet.json
+    only) and per-plugin repos as real local git repos, and fake
+    omarchy verbs on PATH."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -85,8 +101,11 @@ class EnvCase(unittest.TestCase):
         self.plugins_dir = os.path.join(self.config_dir, "omarchy",
                                         "plugins")
         os.makedirs(self.plugins_dir)
-        self.repo_src = os.path.join(root, "monorepo")
-        os.makedirs(self.repo_src)
+        self.super_src = os.path.join(root, "super-repo")
+        os.makedirs(self.super_src)
+        self.repos_root = os.path.join(root, "repos")
+        os.makedirs(self.repos_root)
+        self.repo_paths = {}
         self.fakebin = os.path.join(root, "fakebin")
         os.makedirs(self.fakebin)
         self.omarchy_log = os.path.join(root, "omarchy.log")
@@ -95,7 +114,7 @@ class EnvCase(unittest.TestCase):
             "MANAGER_STATE_DIR": self.state_dir,
             "MANAGER_PLUGINS_DIR": self.plugins_dir,
             "XDG_CONFIG_HOME": self.config_dir,
-            "MANAGER_REPO_URL": "file://" + self.repo_src,
+            "MANAGER_REPO_URL": "file://" + self.super_src,
             "FAKE_OMARCHY_LOG": self.omarchy_log,
             "PATH": self.fakebin + os.pathsep + os.environ["PATH"],
         }
@@ -119,25 +138,95 @@ class EnvCase(unittest.TestCase):
                 fh.write(body)
             os.chmod(path, 0o755)
 
-    def build_monorepo(self, fleet=FLEET, versions=None):
-        versions = versions or {}
-        for entry in fleet:
-            write_plugin(self.repo_src, entry["dir"], entry["id"],
-                         entry["name"],
-                         versions.get(entry["id"], entry["version"]))
-        with open(os.path.join(self.repo_src, "fleet.json"), "w",
+    # -- fixture builders -------------------------------------
+
+    def build_plugin_repo(self, pid, name, version, manifest_id=None):
+        path = os.path.join(self.repos_root,
+                            pid.replace(".", "_"))
+        write_plugin_root(path, pid, name, version, manifest_id)
+        git_repo(path)
+        self.repo_paths[pid] = path
+        return "file://" + path
+
+    def entry(self, pid, name, version, status, note=None):
+        e = {"id": pid, "name": name, "version": version,
+             "status": status,
+             "repo": "file://" + self.repo_paths[pid],
+             "install": "omarchy plugin add file://%s --enable"
+                        % self.repo_paths[pid]}
+        if note:
+            e["note"] = note
+        return e
+
+    def build_standard_fleet(self):
+        """The fleet in the shipped shape: four repo entries
+        (RYD's repo serves its default branch, 0.4.0, while the
+        founder's install runs the 0.5.0 branch build) and the
+        two repo:null informational entries."""
+        self.build_plugin_repo("somacomarchy.tessera", "Tessera",
+                               "0.12.0")
+        self.build_plugin_repo("somacomarchy.removeyourdata",
+                               "Remove Your Data", "0.4.0")
+        self.build_plugin_repo("somacomarchy.conversation",
+                               "Conversation", "0.1.0")
+        self.build_plugin_repo("somacomarchy.forma", "Forma",
+                               "0.2.0")
+        fleet = [
+            self.entry("somacomarchy.tessera", "Tessera", "0.12.0",
+                       "device-proven", TESSERA_NOTE),
+            self.entry("somacomarchy.removeyourdata",
+                       "Remove Your Data", "0.4.0", "device-proven",
+                       RYD_NOTE),
+            self.entry("somacomarchy.conversation", "Conversation",
+                       "0.1.0", "built"),
+            self.entry("somacomarchy.forma", "Forma", "0.2.0",
+                       "built"),
+            {"id": "somacomarchy.imbue-seat", "name": "Imbue Seat",
+             "version": "1.0.0", "status": "built", "repo": None,
+             "install": None,
+             "note": "Package route, no plugin repo."},
+            {"id": "somacomarchy.imbue-theme", "name": "Imbue Theme",
+             "version": None, "status": "design", "repo": None,
+             "install": None,
+             "note": "Design only; nothing to install yet."},
+        ]
+        return fleet
+
+    def build_super_repo(self, fleet):
+        self.fleet = fleet
+        with open(os.path.join(self.super_src, "fleet.json"), "w",
                   encoding="utf-8") as fh:
             json.dump(fleet, fh)
-        git("init", "-q", cwd=self.repo_src)
-        git("config", "user.email", "test@example.invalid",
-            cwd=self.repo_src)
-        git("config", "user.name", "Test", cwd=self.repo_src)
-        git("add", "-A", cwd=self.repo_src)
-        git("commit", "-qm", "fleet", cwd=self.repo_src)
+        git_repo(self.super_src)
 
-    def commit_monorepo(self, message="change"):
-        git("add", "-A", cwd=self.repo_src)
-        git("commit", "-qm", message, cwd=self.repo_src)
+    def commit_super(self, fleet):
+        self.fleet = fleet
+        with open(os.path.join(self.super_src, "fleet.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(fleet, fh)
+        git_commit(self.super_src, "fleet change")
+
+    def set_fleet_claim(self, pid, version):
+        fleet = json.loads(json.dumps(self.fleet))
+        for e in fleet:
+            if e["id"] == pid:
+                e["version"] = version
+        self.commit_super(fleet)
+
+    def bump_plugin_repo(self, pid, version, manifest_id=None):
+        path = self.repo_paths[pid]
+        man_path = os.path.join(path, "manifest.json")
+        man = json.load(open(man_path))
+        man["version"] = version
+        if manifest_id:
+            man["id"] = manifest_id
+        json.dump(man, open(man_path, "w"))
+        git_commit(path, "%s %s" % (pid, version))
+
+    def fetch(self):
+        result = lib.fetch_repo()
+        self.assertTrue(result["ok"], result)
+        return result
 
     def install_dir(self, pid, version, manifest_id=None):
         path = os.path.join(self.plugins_dir, pid)
@@ -153,39 +242,124 @@ class EnvCase(unittest.TestCase):
         return status, {r["id"]: r for r in status["fleet"]}
 
 
-class TestStates(EnvCase):
+class TestSources(EnvCase):
+
+    def test_seed_fallback_labels_itself(self):
+        status = probe.build_status()
+        self.assertEqual(status["source"], "seed")
+        self.assertFalse(status["repoFetched"])
+        self.assertEqual(len(status["fleet"]), 8)
+        rows = {r["id"]: r for r in status["fleet"]}
+        self.assertIn("somacomarchy.conversation", rows)
+        self.assertIn("somacomarchy.manager", rows)
+        # The shipped shape: repo:null rows are informational.
+        self.assertEqual(rows["somacomarchy.imbue-seat"]["state"],
+                         "info")
+        self.assertIsNone(rows["somacomarchy.imbue-seat"]["action"])
+        self.assertEqual(rows["somacomarchy.imbue-theme"]["state"],
+                         "info")
+        # No retired keys ride the rows.
+        for row in status["fleet"]:
+            self.assertNotIn("dir", row)
+            self.assertNotIn("canonicalRepo", row)
+            self.assertNotIn("sourceNote", row)
+
+    def test_manifest_missing_is_honest(self):
+        with mock.patch.dict(os.environ,
+                             {"MANAGER_SEED": "/nonexistent/seed.json"}):
+            status = probe.build_status()
+        self.assertEqual(status["source"], "none")
+        self.assertEqual(status["fleet"], [])
+
+    def test_fetch_reads_super_index_and_clones(self):
+        self.build_super_repo(self.build_standard_fleet())
+        result = self.fetch()
+        self.assertEqual(result["action"], "clone")
+        self.assertEqual(len(result["plugins"]), 4)
+        self.assertTrue(all(p["ok"]
+                            for p in result["plugins"].values()))
+        entries, source, _detail = lib.load_manifest()
+        self.assertEqual(source, "super")
+        self.assertEqual(len(entries), 6)
+        # Each plugin's own repo was cloned beside the index.
+        for pid in ("somacomarchy.tessera", "somacomarchy.forma"):
+            self.assertTrue(os.path.isfile(os.path.join(
+                lib.clone_dir(pid), "manifest.json")))
+        # Second fetch is a pull and still ok.
+        result2 = lib.fetch_repo()
+        self.assertTrue(result2["ok"], result2)
+        self.assertEqual(result2["action"], "pull")
+
+
+class FleetCase(EnvCase):
+    """Base for state/install tests: standard fleet fetched."""
 
     def setUp(self):
         super().setUp()
-        self.build_monorepo()
-        self.assertTrue(lib.fetch_repo()["ok"])
+        self.build_super_repo(self.build_standard_fleet())
+        self.fetch()
 
-    def test_all_five_states(self):
-        # current: tessera installed at the fleet version
+
+class TestStates(FleetCase):
+
+    def test_state_matrix(self):
+        # current: tessera installed at the repo version
         self.install_dir("somacomarchy.tessera", "0.12.0")
-        # older: conversation installed behind the fleet
+        # older: conversation installed behind its repo
         self.install_dir("somacomarchy.conversation", "0.0.9")
+        # ahead: RYD installed (branch build) ahead of its repo's
+        # default branch — no update offered, ever
+        self.install_dir("somacomarchy.removeyourdata", "0.5.0")
         # not-installed: forma absent
         _status, rows = self.rows_by_id()
-        self.assertEqual(rows["somacomarchy.tessera"]["state"], "current")
-        self.assertEqual(rows["somacomarchy.conversation"]["state"],
-                         "older")
-        self.assertEqual(rows["somacomarchy.conversation"]["action"],
-                         "update")
-        self.assertEqual(rows["somacomarchy.forma"]["state"],
-                         "not-installed")
-        self.assertEqual(rows["somacomarchy.forma"]["action"], "install")
+        tess = rows["somacomarchy.tessera"]
+        self.assertEqual(tess["state"], "current")
+        self.assertEqual(tess["repoVersion"], "0.12.0")
+        self.assertEqual(tess["fleetStatus"], "device-proven")
+        conv = rows["somacomarchy.conversation"]
+        self.assertEqual(conv["state"], "older")
+        self.assertEqual(conv["action"], "update")
+        ryd = rows["somacomarchy.removeyourdata"]
+        self.assertEqual(ryd["state"], "newer")
+        self.assertIsNone(ryd["action"])
+        forma = rows["somacomarchy.forma"]
+        self.assertEqual(forma["state"], "not-installed")
+        self.assertEqual(forma["action"], "install")
+        self.assertEqual(forma["repoVersion"], "0.2.0")
+        seat = rows["somacomarchy.imbue-seat"]
+        self.assertEqual(seat["state"], "info")
+        self.assertIsNone(seat["action"])
+        self.assertIn("Package route", seat["note"])
 
-    def test_newer_and_unknown_states(self):
-        self.install_dir("somacomarchy.conversation", "0.2.0")
-        self.install_dir("somacomarchy.forma", "local-build")
+    def test_note_rides_the_row(self):
         _status, rows = self.rows_by_id()
-        self.assertEqual(rows["somacomarchy.conversation"]["state"],
-                         "newer")
-        self.assertIsNone(rows["somacomarchy.conversation"]["action"])
+        self.assertIn("imbuement-first-class",
+                      rows["somacomarchy.removeyourdata"]["note"])
+        self.assertIn("local tranche",
+                      rows["somacomarchy.tessera"]["note"])
+
+    def test_fleet_claim_mismatch_is_unknown(self):
+        # The index claims 0.3.0; the repo's manifest reads 0.2.0.
+        # The claim is not a verdict: the row goes unknown and
+        # names both numbers.
+        self.set_fleet_claim("somacomarchy.forma", "0.3.0")
+        self.fetch()
+        _status, rows = self.rows_by_id()
         forma = rows["somacomarchy.forma"]
         self.assertEqual(forma["state"], "unknown")
-        self.assertTrue(forma["reason"])
+        self.assertIn("0.3.0", forma["reason"])
+        self.assertIn("0.2.0", forma["reason"])
+        self.assertIsNone(forma["action"])
+
+    def test_clone_id_mismatch_is_unknown(self):
+        self.bump_plugin_repo("somacomarchy.forma", "0.2.0",
+                              manifest_id="somacomarchy.impostor")
+        self.fetch()
+        _status, rows = self.rows_by_id()
+        forma = rows["somacomarchy.forma"]
+        self.assertEqual(forma["state"], "unknown")
+        self.assertIn("impostor", forma["reason"])
+        self.assertIsNone(forma["action"])
 
     def test_unreadable_occupant_is_unknown_with_reason(self):
         os.makedirs(os.path.join(self.plugins_dir,
@@ -196,54 +370,25 @@ class TestStates(EnvCase):
         self.assertEqual(forma["state"], "unknown")
         self.assertIn("cannot be read", forma["reason"])
 
-    def test_canonical_older_reports_both_sources_no_action(self):
-        self.install_dir("somacomarchy.tessera", "0.11.0")
+    def test_unorderable_installed_version_is_unknown(self):
+        self.install_dir("somacomarchy.conversation", "local-build")
         _status, rows = self.rows_by_id()
-        tess = rows["somacomarchy.tessera"]
-        self.assertEqual(tess["state"], "older")
-        self.assertIsNone(tess["action"])
-        self.assertIn("omarchy-tessera", tess["sourceNote"])
-        self.assertIn("0.12.0", tess["sourceNote"])
-        self.assertIn("0.11.0", tess["sourceNote"])
+        conv = rows["somacomarchy.conversation"]
+        self.assertEqual(conv["state"], "unknown")
+        self.assertTrue(conv["reason"])
+        self.assertIsNone(conv["action"])
+
+    def test_installed_without_clone_is_unknown_with_reason(self):
+        self.install_dir("somacomarchy.forma", "0.2.0")
+        shutil.rmtree(lib.clone_dir("somacomarchy.forma"))
+        _status, rows = self.rows_by_id()
+        forma = rows["somacomarchy.forma"]
+        self.assertEqual(forma["state"], "unknown")
+        self.assertIn("Refresh", forma["reason"])
+        self.assertIsNone(forma["action"])
 
 
-class TestManifestSources(EnvCase):
-
-    def test_seed_fallback_labels_itself(self):
-        status = probe.build_status()
-        self.assertEqual(status["source"], "seed")
-        self.assertFalse(status["repoFetched"])
-        self.assertEqual(len(status["fleet"]), 7)
-        ids = {r["id"] for r in status["fleet"]}
-        self.assertIn("somacomarchy.conversation", ids)
-
-    def test_manifest_missing_is_honest(self):
-        with mock.patch.dict(os.environ,
-                             {"MANAGER_SEED": "/nonexistent/seed.json"}):
-            status = probe.build_status()
-        self.assertEqual(status["source"], "none")
-        self.assertEqual(status["fleet"], [])
-
-    def test_fetch_then_monorepo_source(self):
-        self.build_monorepo()
-        result = lib.fetch_repo()
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["action"], "clone")
-        entries, source, _detail = lib.load_manifest()
-        self.assertEqual(source, "monorepo")
-        self.assertEqual(len(entries), 3)
-        # Second fetch is a pull and still ok.
-        result2 = lib.fetch_repo()
-        self.assertTrue(result2["ok"], result2)
-        self.assertEqual(result2["action"], "pull")
-
-
-class TestInstall(EnvCase):
-
-    def setUp(self):
-        super().setUp()
-        self.build_monorepo()
-        self.assertTrue(lib.fetch_repo()["ok"])
+class TestInstall(FleetCase):
 
     def test_install_conversation_end_to_end(self):
         lines, verdict = lib.install_plugin("somacomarchy.conversation")
@@ -255,6 +400,8 @@ class TestInstall(EnvCase):
         man = json.load(open(os.path.join(target, "manifest.json")))
         self.assertEqual(man["id"], "somacomarchy.conversation")
         self.assertEqual(man["version"], "0.1.0")
+        # The clone's .git does not ride into the plugins dir.
+        self.assertFalse(os.path.exists(os.path.join(target, ".git")))
         # Enable ran, in the verified order: rescan, then enable.
         with open(self.omarchy_log, encoding="utf-8") as fh:
             calls = fh.read()
@@ -281,34 +428,52 @@ class TestInstall(EnvCase):
         _lines, verdict = lib.install_plugin("somacomarchy.forma")
         self.assertIn("failed at step check", verdict)
 
-    def test_install_refuses_mismatched_source(self):
-        bad = os.path.join(self.repo_src, "forma-panel",
-                           "manifest.json")
-        data = json.load(open(bad))
-        data["id"] = "somacomarchy.impostor"
-        json.dump(data, open(bad, "w"))
-        self.commit_monorepo("break forma id")
-        self.assertTrue(lib.fetch_repo()["ok"])
+    def test_install_refuses_mismatched_clone(self):
+        self.bump_plugin_repo("somacomarchy.forma", "0.2.0",
+                              manifest_id="somacomarchy.impostor")
         _lines, verdict = lib.install_plugin("somacomarchy.forma")
         self.assertIn("failed at step check", verdict)
         self.assertIn("mismatched", verdict)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.plugins_dir, "somacomarchy.forma")))
+
+    def test_install_refuses_claim_mismatch(self):
+        self.set_fleet_claim("somacomarchy.forma", "0.3.0")
+        self.fetch()
+        _lines, verdict = lib.install_plugin("somacomarchy.forma")
+        self.assertIn("failed at step check", verdict)
+        self.assertIn("disagreement", verdict)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.plugins_dir, "somacomarchy.forma")))
+
+    def test_install_never_overwrites_ahead_install(self):
+        # The RYD case at the verb level: the installed branch
+        # build (0.5.0) is ahead of the repo's default branch
+        # (0.4.0). The install must refuse and touch nothing.
+        target = self.install_dir("somacomarchy.removeyourdata",
+                                  "0.5.0")
+        marker = os.path.join(target, "BRANCH-BUILD.txt")
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write("the imbued branch build\n")
+        _lines, verdict = lib.install_plugin(
+            "somacomarchy.removeyourdata")
+        self.assertIn("failed at step check", verdict)
+        self.assertIn("ahead", verdict)
+        self.assertIn("0.5.0", verdict)
+        self.assertIn("0.4.0", verdict)
+        man = json.load(open(os.path.join(target, "manifest.json")))
+        self.assertEqual(man["version"], "0.5.0")
+        self.assertTrue(os.path.isfile(marker))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "backups", "somacomarchy.removeyourdata")))
 
     def test_update_path_and_backup_outside_plugins(self):
         _l, verdict = lib.install_plugin("somacomarchy.conversation")
         self.assertIn("installed", verdict)
-        # Fleet moves to 0.2.0.
-        write_plugin(self.repo_src, "conversation-panel",
-                     "somacomarchy.conversation", "Conversation",
-                     "0.2.0")
-        fleet = json.load(open(os.path.join(self.repo_src,
-                                            "fleet.json")))
-        for entry in fleet:
-            if entry["id"] == "somacomarchy.conversation":
-                entry["version"] = "0.2.0"
-        json.dump(fleet, open(os.path.join(self.repo_src,
-                                           "fleet.json"), "w"))
-        self.commit_monorepo("conversation 0.2.0")
-        self.assertTrue(lib.fetch_repo()["ok"])
+        # The repo moves to 0.2.0 and the index claim follows.
+        self.bump_plugin_repo("somacomarchy.conversation", "0.2.0")
+        self.set_fleet_claim("somacomarchy.conversation", "0.2.0")
+        self.fetch()
         _status, rows = self.rows_by_id()
         self.assertEqual(rows["somacomarchy.conversation"]["state"],
                          "older")
@@ -340,7 +505,9 @@ class TestInstall(EnvCase):
         self.assertIn("plugin enable", verdict)
 
     def test_install_before_fetch_refuses(self):
-        # A second, unfetched environment: seed only.
+        # A second, unfetched environment: seed only. The seed
+        # names real repos, but installs run from the fetched
+        # index — the refusal is the discipline.
         with mock.patch.dict(os.environ,
                              {"MANAGER_STATE_DIR":
                               os.path.join(self.tmp.name, "fresh-state")}):
@@ -348,6 +515,11 @@ class TestInstall(EnvCase):
                 "somacomarchy.conversation")
         self.assertIn("failed at step check", verdict)
         self.assertIn("Refresh", verdict)
+
+    def test_install_null_repo_refuses(self):
+        _lines, verdict = lib.install_plugin("somacomarchy.imbue-seat")
+        self.assertIn("failed at step check", verdict)
+        self.assertIn("no plugin repo", verdict)
 
 
 class TestStateStore(EnvCase):

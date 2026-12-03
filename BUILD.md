@@ -159,3 +159,126 @@ settings store round-trip with clamps and unknown-key refusal.
   is the operator's.
 - Not pushed, not published, no device touched. The dist zip
   is a local package like its siblings'.
+
+---
+
+## v0.1.1 — the per-plugin rewire (SOM-DOC-11027)
+
+The super repo landed (SOM-DOC-11025) as an index, not a
+monorepo: `fleet.json` at `dcb505a` carries
+`{id, name, version, status, repo, install, note?}` and no
+plugin code, and the four plugins that lacked repos got their
+own (SOM-DOC-11024). The v0.1.0 model — copy a `dir` out of
+the monorepo clone — had nothing to copy. v0.1.1 rewires the
+manager to the shipped shape; stamp SOM-DOC-11027 pre-assigned
+by Prime and recorded in ~/workspace/STAMP-LEDGER.md the same
+act. The v0.1.0 record above stands as built; this section is
+the delta.
+
+```mermaid
+flowchart LR
+  SR["super repo<br/>somacomarchy-plugins<br/>fleet.json, no code"] -->|"manager-fetch<br/>clone / pull"| S["state dir<br/>repo/ index clone"]
+  SR -->|"per entry: repo"| PC["state dir clones/&lt;id&gt;<br/>the plugin's OWN repo<br/>clone root = the plugin"]
+  S --> P["manager-probe<br/>rows: clone manifest<br/>vs installed manifest"]
+  PC --> P
+  PD["~/.config/omarchy/plugins/&lt;id&gt;/"] --> P
+  P --> Q["Panel.qml<br/>fleet list + notes + controls"]
+  Q -->|"Install / Update tap"| I["manager-install<br/>check → snapshot → copy → enable"]
+  PC --> I
+  I --> PD
+  I -->|"backups, never in plugins/"| B["state dir backups/"]
+```
+
+What changed:
+
+- **Fetch** clones/pulls the super repo (index only), then
+  clones/pulls every entry's own repo into
+  `state/clones/<id>/`. The fetch result's `ok` grades the
+  index; per-plugin clone outcomes ride in `plugins` with
+  reasons. Probe source vocabulary: `super` replaces
+  `monorepo`.
+- **Install/update** clone the plugin's own repo (refreshed at
+  install time), verify the clone's manifest id equals the
+  fleet id and the fleet version claim agrees with the clone,
+  then copy the clone root into the plugins dir with the
+  v0.1.0 discipline unchanged (snapshot outside the plugins
+  dir, id-collision refusal, rescanPlugins → plugin enable).
+- **State from bytes, not claims.** A row's state compares
+  the cloned repo's manifest version to the installed
+  manifest version. fleet.json's version is a claim: when it
+  disagrees with the clone, the row is `unknown` and the
+  reason names both numbers. The live fleet demonstrates why:
+  Tessera's entry claims 0.12.0 while its repo serves 0.11.0
+  (the note on the row says exactly that), so the Tessera row
+  reads unknown-with-reason until the founder pushes the
+  tranche — the panel states neither version as fact.
+- **The ahead rule is now structural, not a special case.**
+  An installed build ahead of its repo reads `newer` with no
+  action offered, and `manager-install` refuses it at check
+  ("installed 0.5.0 is ahead of the repo's 0.4.0 — refusing
+  to overwrite a newer local build"). This is the founder's
+  RYD install: the box runs the imbued branch at 0.5.0 while
+  the repo's default branch serves 0.4.0. The v0.1.0
+  `canonicalRepo` field, its source notes, and both canonical
+  special cases are retired; every entry names its source the
+  same way, and an entry's `note` rides on its row verbatim.
+- **Repo:null rows** (Imbue Seat, Imbue Theme) render as
+  `info`: note shown, no install control, and
+  `manager-install` refuses them at check naming the missing
+  repo.
+- **The seed** was rewritten to the shipped fleet.json shape
+  (eight entries, lowercase statuses, `repo`/`install`/`note`
+  keys) and stays a labeled offline fallback: the probe names
+  it `seed`, the panel prints that, and installs still require
+  the fetched index.
+- Manifest bumped to **0.1.1**; the description rewritten to
+  the per-plugin model.
+
+Tests: `tests/test_manager.py` rewritten to the new harness
+(fake HOME; the super repo and each plugin repo as real local
+git repos over `file://`; fake omarchy verbs), **21 tests**:
+seed shape + labeling (8 entries, info rows, no retired keys
+on any row); manifest-missing honesty; fetch clone-then-pull
+with all four plugin clones landing; the full state matrix
+(current / older→update / not-installed / **newer — the
+RYD-shaped row: clone 0.4.0, installed 0.5.0, no action** /
+info); notes riding rows verbatim; **fleet-claim-vs-clone
+mismatch → unknown naming both versions**; clone id mismatch
+→ unknown; unreadable occupant → unknown; unorderable
+installed version → unknown; installed-without-clone →
+unknown naming Refresh; conversation install end to end from
+its own repo (`.git` asserted absent from the placed copy,
+rescan logged before enable); id-collision and
+unreadable-occupant refusals; mismatched-clone and
+claim-mismatch install refusals; **the ahead refusal at the
+verb level (installed manifest and a marker file asserted
+untouched, no snapshot taken)**; the update path with the
+snapshot asserted under the state dir and the plugins dir
+asserted clean; enable-failure verdict; install-before-fetch
+refusal; null-repo refusal; the settings store round-trip.
+
+Honest remainders, v0.1.1:
+
+- **QML rendering UNVERIFIED** — no QML runtime on this VM.
+  Panel.qml changes are the source vocabulary (`super`), the
+  state text (repo versions, the ahead line, the info line),
+  and the note field replacing `sourceNote`; delimiter
+  balance re-verified after the edits (Panel.qml 62/62
+  braces, 123/123 parens, 10/10 brackets; Probe.qml 10/10,
+  23/23, 2/2). First device render is the acceptance test.
+- **The tree is ahead of its repo.** This tree is v0.1.1;
+  SoMaCoSF/omarchy-manager (SOM-DOC-11024) serves v0.1.0.
+  Pushing the bump is a separate founder-tapped step; nothing
+  was pushed in this build, and the fleet index still claims
+  manager 0.1.0 — which the clone verifies, so the manager's
+  own row reads current against its repo until the bump and
+  an index update land together (the super repo's MAINTAINING
+  rule).
+- Fetch now clones every fleet repo on Refresh: six small
+  repos today. A fleet an order of magnitude larger would
+  want lazy per-row clones; the install path already clones
+  on demand, so the probe's clone-absent unknown is the
+  designed degradation if that day comes.
+- The v0.1.0 remainders that were not about the fleet source
+  stand: no uninstall, no bar-widget placement, no unprompted
+  shell restart.

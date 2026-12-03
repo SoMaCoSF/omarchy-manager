@@ -1,4 +1,4 @@
-// Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+// Ghost Catalog: SOM-DOC-11027 | somacomarchy.manager | SoMaCoSF
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -19,23 +19,32 @@ import qs.Commons
 // consistent.
 //
 // Where the fleet comes from: bin/manager-probe builds the rows
-// at probe time from the monorepo manifest
-// (SoMaCoSF/somacomarchy-plugins, fleet.json) fetched into this
-// plugin's state dir by bin/manager-fetch — never from a list
-// baked into this file. Until a real manifest has been fetched,
-// the probe falls back to the bundled seed and the header below
-// says so, in plain words.
+// at probe time from the fleet index (SoMaCoSF/somacomarchy-
+// plugins, fleet.json — an index that carries no plugin code)
+// fetched into this plugin's state dir by bin/manager-fetch,
+// together with a clone of each plugin's OWN repo — never from
+// a list baked into this file. Until a real index has been
+// fetched, the probe falls back to the bundled seed and the
+// header below says so, in plain words.
 //
-// Install / Update (one tap per row): bin/manager-install copies
-// the fleet copy into ~/.config/omarchy/plugins/<id>/ — a
-// replaced install is snapshotted to this plugin's state-dir
-// backups first, never inside the plugins dir — then enables
-// via omarchy-shell shell rescanPlugins and omarchy plugin
-// enable <id> (the route omarchy plugin add itself uses after
-// placing files; verified in the Omarchy source). Each attempt
-// ends in one verdict line, shown on the row. Plugins with a
-// canonical repo (Tessera, Remove Your Data) carry their note on
-// the row and are never source-switched by this panel.
+// Row state is computed from bytes: the cloned repo's manifest
+// against the installed manifest. The index's version is a
+// claim the clone verifies; a disagreement reads unknown, with
+// the reason. An installed build ahead of its repo is never
+// overwritten. Entries with no repo (Imbue Seat, Imbue Theme)
+// are informational rows: their note shows, no install control.
+//
+// Install / Update (one tap per row): bin/manager-install
+// clones the plugin's own repo, verifies its manifest id
+// against the fleet id, and copies the clone root into
+// ~/.config/omarchy/plugins/<id>/ — a replaced install is
+// snapshotted to this plugin's state-dir backups first, never
+// inside the plugins dir — then enables via omarchy-shell
+// shell rescanPlugins and omarchy plugin enable <id> (the
+// sequence omarchy plugin add itself runs after placing
+// files; verified in the Omarchy source). Each attempt ends
+// in one verdict line, shown on the row. A fleet entry's note
+// (a branch route, a version split) rides on its row verbatim.
 //
 // Settings are panel controls (founder law): expanded —
 // persisted by bin/manager-state, written by this panel. No
@@ -108,16 +117,22 @@ Item {
 
   function stateText(row) {
     if (!row) return ""
+    if (row.state === "info")
+      return "informational — no repo install for this entry"
     if (row.state === "not-installed")
-      return "not installed · fleet " + (row.fleetVersion || "?")
+      return "not installed · "
+        + (row.repoVersion ? "repo " + row.repoVersion
+           : "fleet claims " + (row.fleetVersion || "?")
+             + " (Refresh verifies it against the repo)")
     if (row.state === "current")
       return "installed " + (row.installedVersion || "?") + " · current"
     if (row.state === "older")
       return "installed " + (row.installedVersion || "?")
-        + " · fleet " + (row.fleetVersion || "?") + " — update available"
+        + " · repo " + (row.repoVersion || "?") + " — update available"
     if (row.state === "newer")
       return "installed " + (row.installedVersion || "?")
-        + " · ahead of fleet " + (row.fleetVersion || "?")
+        + " · ahead of repo " + (row.repoVersion || "?")
+        + " — the manager will not overwrite it"
     return "unknown — " + (row.reason || "state could not be read")
   }
 
@@ -157,7 +172,7 @@ Item {
         try {
           var parsed = JSON.parse(String(text || ""))
           ok = parsed && parsed.ok === true
-          detail = ok ? ("fleet manifest fetched (" + (parsed.action || "")
+          detail = ok ? ("fleet index fetched (" + (parsed.action || "")
             + (parsed.head ? ", " + parsed.head : "") + ")")
             : String((parsed && parsed.error) || "fetch failed")
         } catch (e) {
@@ -254,12 +269,12 @@ Item {
 
             // The Imbue hex mark: gold means live/active in
             // estate grammar — here, the fleet view comes from
-            // the fetched monorepo manifest.
+            // the fetched fleet index.
             Canvas {
               id: hexMark
               width: 22
               height: 22
-              property bool live: probe.source === "monorepo"
+              property bool live: probe.source === "super"
               onLiveChanged: requestPaint()
               onPaint: {
                 var ctx = getContext("2d")
@@ -312,21 +327,22 @@ Item {
           }
 
           // The fleet source, stated plainly whenever it is not
-          // the real manifest: a seed is a stand-in, and the
+          // the real index: a seed is a stand-in, and the
           // panel says so instead of dressing it up.
           GroupBox {
             Layout.fillWidth: true
             title: "Fleet source"
-            visible: probe.status && probe.source !== "monorepo"
+            visible: probe.status && probe.source !== "super"
 
             Text {
               anchors.fill: parent
               text: probe.source === "seed"
-                ? "This list comes from the bundled seed, not the fleet monorepo yet. "
-                  + "Refresh fetches SoMaCoSF/somacomarchy-plugins; once its fleet.json "
-                  + "lands, this panel reads the fleet from there. Install needs the "
-                  + "fetched copy, so Install stays off until then."
-                : "No fleet manifest could be read. Refresh fetches the fleet monorepo "
+                ? "This list comes from the bundled seed, not the fleet index yet. "
+                  + "Refresh fetches SoMaCoSF/somacomarchy-plugins (the index: "
+                  + "fleet.json, no plugin code) and clones each plugin's own repo. "
+                  + "Install runs from the fetched index, so Install stays off "
+                  + "until then."
+                : "No fleet manifest could be read. Refresh fetches the fleet index "
                   + "(SoMaCoSF/somacomarchy-plugins); if it carries no fleet.json yet, "
                   + "there is honestly nothing to list."
               color: Color.foreground
@@ -384,7 +400,7 @@ Item {
                         : "—"
                       visible: !!modelData.action || root.busyId === modelData.id
                       enabled: !!modelData.action && root.busyId === ""
-                        && probe.source === "monorepo"
+                        && probe.source === "super"
                       onClicked: root.installRow(modelData)
                     }
                   }
@@ -400,8 +416,8 @@ Item {
 
                   Text {
                     Layout.fillWidth: true
-                    visible: !!modelData.sourceNote
-                    text: String(modelData.sourceNote || "")
+                    visible: !!modelData.note
+                    text: String(modelData.note || "")
                     color: Qt.darker(Color.foreground, 1.4)
                     font.pixelSize: Style.font.caption
                     wrapMode: Text.Wrap
@@ -421,7 +437,7 @@ Item {
                 Text {
                   anchors.centerIn: parent
                   visible: fleetView.count === 0
-                  text: "No fleet entries — Refresh to fetch the monorepo manifest."
+                  text: "No fleet entries — Refresh to fetch the fleet index."
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.body
                 }
@@ -449,8 +465,9 @@ Item {
 
           Text {
             Layout.fillWidth: true
-            text: "Installs copy the fleet build into ~/.config/omarchy/plugins and enable it. "
+            text: "Installs clone the plugin's own repo into ~/.config/omarchy/plugins and enable it. "
               + "A replaced install is snapshotted to this panel's backups first. "
+              + "An installed build ahead of its repo is never overwritten. "
               + "After an install or update, Restart shell loads the new panels."
             color: Qt.darker(Color.foreground, 1.5)
             font.pixelSize: Style.font.caption

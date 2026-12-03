@@ -1,22 +1,41 @@
 #!/usr/bin/env python3
-# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+# Ghost Catalog: SOM-DOC-11027 | somacomarchy.manager | SoMaCoSF
 """Shared logic for the somacomarchy.manager bins.
 
-The fleet's source of truth is the monorepo manifest:
-SoMaCoSF/somacomarchy-plugins, file fleet.json at the repo root,
-an array of {id, name, dir, version, canonicalRepo, status}.
-This module fetches that repo into the plugin's state dir and
-reads the manifest from the clone; a bundled seed
-(fleet.seed.json, shipped in the plugin) stands in only until a
-real manifest has been fetched, and the probe always says which
-source a fleet view came from. Nothing here hardcodes the fleet:
-rows are built from the manifest at call time.
+The fleet's index is the SUPER repo: SoMaCoSF/somacomarchy-plugins
+carries fleet.json + README and NO plugin code (SOM-DOC-11025).
+fleet.json is an array of {id, name, version, status, repo,
+install, note?}: `repo` is the plugin's OWN GitHub repo (one
+plugin per repo, manifest at its root — the SOM-DOC-11022
+mechanic), `install` the equivalent `omarchy plugin add`
+command, `note` a sentence the row shows verbatim. Entries with
+repo: null (Imbue Seat, Imbue Theme) are informational rows.
 
-State vocabulary reuses the fleet UPDATE contract (SOM-DOC-11016):
-an installed plugin is current / available (fleet newer) / ahead
-(installed newer) / unknown (reason required); the manager adds
-the one state the contract's per-plugin checks never see:
-not-installed.
+This module fetches the super repo into the plugin's state dir
+and reads the index from the clone; a bundled seed
+(fleet.seed.json, shipped in the plugin, same shape as the
+shipped index) stands in only until a real index has been
+fetched, and the probe always says which source a fleet view
+came from. Nothing here hardcodes the fleet: rows are built
+from the manifest at call time.
+
+Install/update clone the plugin's OWN repo into the state
+dir's clones/<id>/; the clone's root IS the plugin. The
+clone's manifest id is verified against the fleet id before
+anything is placed.
+
+State from bytes, not claims: a row's state is computed from
+the CLONED repo's manifest version against the INSTALLED
+manifest version. fleet.json's version is a claim the clone
+verifies — when the claim and the clone disagree, the row is
+unknown with the reason on it. An installed build ahead of
+the clone is never overwritten (the founder's RYD install
+runs the imbued branch while the repo's default branch is
+older; the manager reads that as ahead and keeps its hands
+off). State vocabulary reuses the fleet UPDATE contract
+(SOM-DOC-11016): current / older (update available) / newer
+(ahead) / unknown (reason required); the manager adds
+not-installed and info (repo: null rows).
 """
 
 import json
@@ -60,6 +79,10 @@ def repo_dir():
     return os.path.join(state_dir(), "repo")
 
 
+def clone_dir(pid):
+    return os.path.join(state_dir(), "clones", pid)
+
+
 def seed_path(plugin_root):
     return os.environ.get(
         "MANAGER_SEED", os.path.join(plugin_root, "fleet.seed.json"))
@@ -82,20 +105,21 @@ def load_manifest(root_hint=None):
     """Return (entries, source, detail).
 
     entries is a list of manifest dicts (possibly empty); source is
-    "monorepo" (fetched clone), "seed" (bundled stand-in), or
-    "none" (nothing readable — the panel says so, with detail).
+    "super" (the fetched super-repo index), "seed" (bundled
+    stand-in), or "none" (nothing readable — the panel says so,
+    with detail).
     """
     root = root_hint or plugin_root()
     fetched = os.path.join(repo_dir(), "fleet.json")
     data = read_json_file(fetched)
     if isinstance(data, list):
-        return data, "monorepo", "fetched from %s" % repo_url()
+        return data, "super", "fetched from %s" % repo_url()
     data = read_json_file(seed_path(root))
     if isinstance(data, list):
-        return data, "seed", ("bundled seed — the monorepo manifest "
+        return data, "seed", ("bundled seed — the fleet index "
                               "has not been fetched yet")
     return [], "none", "no fleet manifest could be read (fetch the " \
-                        "monorepo, or restore the bundled seed)"
+                        "fleet index, or restore the bundled seed)"
 
 
 def compare_versions(a, b):
@@ -123,6 +147,18 @@ def compare_versions(a, b):
     if pa > pb:
         return 1
     return 0
+
+
+def versions_agree(claim, actual):
+    """True when a fleet.json version claim and a manifest's own
+    version say the same thing. Orderable versions compare as
+    versions; anything else must match as strings."""
+    if claim is None or actual is None:
+        return claim is actual
+    cmp = compare_versions(claim, actual)
+    if cmp is not None:
+        return cmp == 0
+    return str(claim).strip() == str(actual).strip()
 
 
 def installed_manifest(pid):
@@ -153,70 +189,109 @@ def shell_enabled(pid):
     return True if walk(data) else None
 
 
+def clone_manifest(pid):
+    """The cloned repo's manifest dict for a fleet id, or None
+    when the plugin's repo has not been cloned on this machine
+    (or its manifest cannot be read)."""
+    data = read_json_file(os.path.join(clone_dir(pid),
+                                       "manifest.json"))
+    return data if isinstance(data, dict) else None
+
+
 def fleet_rows(entries):
-    """One row per manifest entry, with the honest state computed
-    from the installed tree — never from the manifest alone."""
+    """One row per index entry. State is computed from bytes:
+    the cloned repo's manifest against the installed manifest.
+    fleet.json's own version is carried as `fleetVersion` (a
+    claim) and never decides a state by itself."""
     rows = []
     for entry in entries:
         pid = entry.get("id", "")
         row = {
             "id": pid,
             "name": entry.get("name", pid),
-            "dir": entry.get("dir", ""),
             "fleetVersion": entry.get("version"),
-            "canonicalRepo": entry.get("canonicalRepo"),
+            "repo": entry.get("repo"),
+            "install": entry.get("install"),
+            "note": entry.get("note") or "",
             "fleetStatus": entry.get("status"),
             "installed": False,
             "installedVersion": None,
+            "repoVersion": None,
             "enabled": None,
             "state": "unknown",
             "reason": "",
-            "sourceNote": "",
             "action": None,  # "install" | "update" | None
         }
+        if not entry.get("repo"):
+            # Informational row (seat, theme): no repo, no
+            # install control; the note is the content.
+            row["state"] = "info"
+            rows.append(row)
+            continue
+
         target = os.path.join(plugins_dir(), pid)
-        if os.path.isdir(target):
-            man = installed_manifest(pid)
+        installed = os.path.isdir(target)
+        man = installed_manifest(pid) if installed else None
+        if installed:
+            row["installed"] = True
             if man is None:
-                row["installed"] = True
-                row["reason"] = ("a directory occupies the id but its "
-                                 "manifest.json cannot be read")
+                row["reason"] = ("a directory occupies the id but "
+                                 "its manifest.json cannot be read")
+                rows.append(row)
+                continue
+            row["installedVersion"] = man.get("version")
+            row["enabled"] = shell_enabled(pid)
+
+        clone = clone_manifest(pid)
+        if clone is None:
+            if installed:
+                row["reason"] = ("the plugin's repo copy is not on "
+                                 "this machine yet — Refresh clones "
+                                 "it, then this row is read from bytes")
             else:
-                row["installed"] = True
-                row["installedVersion"] = man.get("version")
-                row["enabled"] = shell_enabled(pid)
-                cmp = compare_versions(row["installedVersion"],
-                                       row["fleetVersion"])
-                if cmp is None:
-                    row["state"] = "unknown"
-                    row["reason"] = ("versions cannot be ordered "
-                                     "(installed %r, fleet %r)"
-                                     % (row["installedVersion"],
-                                        row["fleetVersion"]))
-                elif cmp == 0:
-                    row["state"] = "current"
-                elif cmp < 0:
-                    row["state"] = "older"
-                    row["action"] = "update"
-                else:
-                    row["state"] = "newer"
-        else:
+                row["state"] = "not-installed"
+                row["action"] = "install"
+            rows.append(row)
+            continue
+        row["repoVersion"] = clone.get("version")
+
+        if clone.get("id") != pid:
+            row["reason"] = ("the cloned repo's manifest id is %r, "
+                             "not the fleet id %r — the fleet record "
+                             "and the repo disagree"
+                             % (clone.get("id"), pid))
+            rows.append(row)
+            continue
+        claim = entry.get("version")
+        if not versions_agree(claim, row["repoVersion"]):
+            row["reason"] = ("fleet.json claims %s but the repo's "
+                             "manifest reads %s — the row states "
+                             "neither until they agree"
+                             % (claim, row["repoVersion"]))
+            rows.append(row)
+            continue
+
+        if not installed:
             row["state"] = "not-installed"
             row["action"] = "install"
-        if row["canonicalRepo"]:
-            note = ("updates flow from its own repo (%s) — the "
-                    "manager reports, it does not switch sources"
-                    % row["canonicalRepo"])
-            if row["state"] == "older":
-                note += ("; fleet copy is %s, installed canonical "
-                         "build is %s — update it from its own panel"
-                         % (row["fleetVersion"],
-                            row["installedVersion"]))
-                # The manager never overwrites a canonical install
-                # with the fleet copy: that would silently switch
-                # the plugin's source.
-                row["action"] = None
-            row["sourceNote"] = note
+            rows.append(row)
+            continue
+        cmp = compare_versions(row["installedVersion"],
+                               row["repoVersion"])
+        if cmp is None:
+            row["reason"] = ("versions cannot be ordered "
+                             "(installed %r, repo %r)"
+                             % (row["installedVersion"],
+                                row["repoVersion"]))
+        elif cmp == 0:
+            row["state"] = "current"
+        elif cmp < 0:
+            row["state"] = "older"
+            row["action"] = "update"
+        else:
+            # Ahead of the repo: a fact, never an update offer,
+            # and never overwritten (the RYD branch case).
+            row["state"] = "newer"
         rows.append(row)
     return rows
 
@@ -232,44 +307,87 @@ def run_cmd(cmd, timeout=300):
         return 124, "%s: timed out after %ss" % (cmd[0], timeout)
 
 
-def fetch_repo():
-    """Clone or pull the monorepo into the state dir. Returns a
-    result dict; never raises."""
+def _tail(out):
+    return out.strip().splitlines()[-1] if out.strip() else ""
+
+
+def clone_or_pull(url, dest, runner=None):
+    """Clone url into dest, or pull when dest already clones it.
+    A dest whose origin names a different repo is re-cloned —
+    the fleet entry's repo is the only source this manager
+    trusts for that id. Returns (ok, action, error)."""
+    runner = runner or run_cmd
+    if os.path.isdir(os.path.join(dest, ".git")):
+        rc, out = runner(["git", "-C", dest, "remote", "get-url",
+                          "origin"])
+        if rc == 0 and out.strip() == url:
+            rc, out = runner(["git", "-C", dest, "pull", "--ff-only"])
+            if rc == 0:
+                return True, "pull", None
+            return False, "pull", ("git pull failed (exit %s): %s"
+                                   % (rc, _tail(out)))
+        shutil.rmtree(dest)
+    elif os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    rc, out = runner(["git", "clone", url, dest])
+    if rc != 0:
+        return False, "clone", ("git clone failed (exit %s): %s"
+                                % (rc, _tail(out)))
+    return True, "clone", None
+
+
+def fetch_repo(runner=None):
+    """Clone or pull the SUPER repo (the fleet index) into the
+    state dir, then refresh every plugin's own repo clone, so
+    rows and installs read from local bytes. Returns a result
+    dict; never raises. `ok` grades the index fetch itself;
+    per-plugin clone outcomes ride in `plugins` with reasons."""
+    runner = runner or run_cmd
     dest = repo_dir()
     os.makedirs(state_dir(), exist_ok=True)
-    if os.path.isdir(os.path.join(dest, ".git")):
-        rc, out = run_cmd(["git", "-C", dest, "pull", "--ff-only"])
-        action = "pull"
-    else:
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        rc, out = run_cmd(["git", "clone", repo_url(), dest])
-        action = "clone"
-    if rc != 0:
-        tail = out.strip().splitlines()[-1] if out.strip() else ""
+    ok, action, err = clone_or_pull(repo_url(), dest, runner)
+    if not ok:
         return {"ok": False, "action": action,
-                "error": "git %s failed (exit %s): %s" % (action, rc, tail)}
+                "error": "%s of the fleet index failed: %s"
+                         % (action, err)}
     manifest = os.path.join(dest, "fleet.json")
     if not os.path.isfile(manifest):
         return {"ok": False, "action": action,
-                "error": ("the monorepo cloned but carries no "
+                "error": ("the fleet index cloned but carries no "
                           "fleet.json at its root yet")}
-    head_rc, head_out = run_cmd(["git", "-C", dest, "rev-parse",
-                                 "--short", "HEAD"])
+    head_rc, head_out = runner(["git", "-C", dest, "rev-parse",
+                                "--short", "HEAD"])
+    entries = read_json_file(manifest)
+    plugins = {}
+    if isinstance(entries, list):
+        for entry in entries:
+            url = entry.get("repo")
+            pid = entry.get("id", "")
+            if not url or not pid:
+                continue
+            cok, caction, cerr = clone_or_pull(url, clone_dir(pid),
+                                               runner)
+            plugins[pid] = {"ok": cok, "action": caction,
+                            "error": cerr}
     return {"ok": True, "action": action,
             "head": head_out.strip() if head_rc == 0 else None,
-            "fetchedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            "fetchedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "plugins": plugins}
 
 
 def install_plugin(pid, runner=None):
-    """Install or update one plugin from the fetched monorepo.
+    """Install or update one plugin from its OWN repo.
 
     Returns (progress_lines, verdict_line). Steps: check (fleet
-    entry + source manifest id match + id-collision refusal),
+    entry present, repo named, clone refreshed, clone manifest
+    id verified against the fleet id, fleet claim verified
+    against the clone, id-collision refusal, ahead refusal),
     snapshot (backup OUTSIDE the plugins dir), copy, enable
     (omarchy-shell shell rescanPlugins, then omarchy plugin
-    enable <id> — the by-hand route documented in the Tessera
-    panel's README, SOM-DOC-11016-era fleet record).
+    enable <id> — the sequence `omarchy plugin add` itself
+    runs after placing files; verified in the Omarchy source,
+    SOM-DOC-11023).
     """
     runner = runner or run_cmd
     lines = []
@@ -282,20 +400,38 @@ def install_plugin(pid, runner=None):
     if entry is None:
         return fail("check", "no fleet entry for %s (manifest source: %s)"
                     % (pid, source))
-    src = os.path.join(repo_dir(), entry.get("dir", ""))
-    if source != "monorepo" or not os.path.isdir(src):
+    if source != "super":
         return fail("check",
-                    "the fleet copy of %s is not on this machine yet — "
-                    "Refresh first (manifest source: %s)" % (pid, source))
-    src_manifest = read_json_file(os.path.join(src, "manifest.json"))
+                    "the fleet index has not been fetched yet — "
+                    "Refresh first (manifest source: %s)" % source)
+    url = entry.get("repo")
+    if not url:
+        return fail("check",
+                    "%s has no plugin repo — it is an informational "
+                    "fleet entry (note: %s)"
+                    % (pid, entry.get("note") or "no install route"))
+
+    dest = clone_dir(pid)
+    ok, action, err = clone_or_pull(url, dest, runner)
+    if not ok:
+        return fail("fetch", "could not %s %s: %s" % (action, url, err))
+    lines.append("manager-install: %s: %s -> %s" % (action, url, dest))
+
+    src_manifest = read_json_file(os.path.join(dest, "manifest.json"))
     if not isinstance(src_manifest, dict):
-        return fail("check", "the fleet copy at %s has no readable "
-                    "manifest.json" % entry.get("dir"))
+        return fail("check", "the cloned repo at %s has no readable "
+                    "manifest.json" % url)
     if src_manifest.get("id") != pid:
         return fail("check",
-                    "the fleet copy's manifest id is %r, not %r — "
+                    "the cloned repo's manifest id is %r, not %r — "
                     "refusing to install a mismatched plugin"
                     % (src_manifest.get("id"), pid))
+    claim = entry.get("version")
+    if not versions_agree(claim, src_manifest.get("version")):
+        return fail("check",
+                    "fleet.json claims %s but the repo's manifest "
+                    "reads %s — refusing to install on a disagreement"
+                    % (claim, src_manifest.get("version")))
 
     target = os.path.join(plugins_dir(), pid)
     replacing = os.path.isdir(target)
@@ -311,6 +447,24 @@ def install_plugin(pid, runner=None):
                         "%s is occupied by a different plugin (%s) — "
                         "refusing to replace it"
                         % (target, occupant.get("id")))
+        installed_version = occupant.get("version")
+        repo_version = src_manifest.get("version")
+        if not versions_agree(installed_version, repo_version):
+            cmp = compare_versions(installed_version, repo_version)
+            if cmp is None:
+                return fail("check",
+                            "versions cannot be ordered (installed "
+                            "%r, repo %r) — refusing to replace what "
+                            "cannot be compared"
+                            % (installed_version, repo_version))
+            if cmp > 0:
+                # The RYD rule: an installed build ahead of the
+                # repo (a branch build, a local tranche) is never
+                # overwritten by the repo copy.
+                return fail("check",
+                            "installed %s is ahead of the repo's %s "
+                            "— refusing to overwrite a newer local "
+                            "build" % (installed_version, repo_version))
 
     # Snapshot OUTSIDE the plugins dir (SOM-DOC-11016: a backup
     # inside ~/.config/omarchy/plugins is a second manifest with
@@ -331,24 +485,22 @@ def install_plugin(pid, runner=None):
     try:
         if replacing:
             shutil.rmtree(target)
-        shutil.copytree(src, target,
+        shutil.copytree(dest, target,
                         ignore=shutil.ignore_patterns(".git"))
     except Exception as exc:
         return fail("copy", "could not copy %s to %s (%s)"
-                    % (entry.get("dir"), target, exc))
-    lines.append("manager-install: copied %s -> %s"
-                 % (entry.get("dir"), target))
+                    % (url, target, exc))
+    lines.append("manager-install: copied %s (repo clone) -> %s"
+                 % (pid, target))
 
     rc, out = runner(["omarchy-shell", "shell", "rescanPlugins"])
     if rc != 0:
-        tail = out.strip().splitlines()[-1] if out.strip() else ""
         return fail("enable", "omarchy-shell shell rescanPlugins "
-                    "failed (exit %s): %s" % (rc, tail))
+                    "failed (exit %s): %s" % (rc, _tail(out)))
     rc, out = runner(["omarchy", "plugin", "enable", pid])
     if rc != 0:
-        tail = out.strip().splitlines()[-1] if out.strip() else ""
         return fail("enable", "omarchy plugin enable %s failed "
-                    "(exit %s): %s" % (pid, rc, tail))
+                    "(exit %s): %s" % (pid, rc, _tail(out)))
     lines.append("manager-install: enabled %s (rescanPlugins + "
                  "plugin enable)" % pid)
 

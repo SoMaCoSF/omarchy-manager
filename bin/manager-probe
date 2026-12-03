@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+# Ghost Catalog: SOM-DOC-11027 | somacomarchy.manager | SoMaCoSF
 """somacomarchy.manager probe: print ONE JSON status object for
 the panel.
 
 Everything the panel knows comes from this script, and all of it
 is read from real surfaces:
-  - the fleet: the monorepo manifest (fleet.json in the fetched
+  - the fleet: the super-repo index (fleet.json in the fetched
     clone under the state dir), or the bundled seed until a real
-    manifest has been fetched — the JSON says which, in `source`.
+    index has been fetched — the JSON says which, in `source`
+    ("super" / "seed" / "none").
+  - row state: computed from bytes — the cloned plugin repo's
+    manifest against the installed manifest. fleet.json's
+    version rides as a claim the clone verifies; a disagreement
+    is an unknown row with the reason on it, never a verdict.
   - installed state: ~/.config/omarchy/plugins/<id>/manifest.json
     per fleet entry; enabled state read from shell.json when the
     id appears there (null when it cannot be read, never guessed).
