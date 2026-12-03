@@ -302,3 +302,75 @@ Installs stay per-row taps in the standalone panel: the map
 invents no apply-all verb (KB8 honesty) and this seat offers
 none. This view is Mission Control's data source (CT34); the
 seat is its standing. QML rendering UNVERIFIED until the box.
+
+## v0.1.3 — the None verdict: root cause and fix (2026-12-03)
+
+Founder box evidence: the TUI spawned the manager's own verb
+exactly as its verb table maps it (the manager's install AND
+update verbs are both `manager-install <plugin-id>`):
+
+```
+$ /home/vector/.config/omarchy/plugins/somacomarchy.manager/bin/manager-install somacomarchy.manager
+verdict: failed at step check: the fleet copy at None has no readable manifest.json
+```
+
+**Root cause, two layers.** The box's installed manager is
+v0.1.0. Its `install_plugin` (bin/managerlib.py, pre-11027)
+resolved the plugin source inside the super-repo clone:
+
+```python
+src = os.path.join(repo_dir(), entry.get("dir", ""))
+...
+return fail("check", "the fleet copy at %s has no readable "
+            "manifest.json" % entry.get("dir"))
+```
+
+That shape was correct when the super repo carried plugin
+code and fleet entries carried a `dir` key. SOM-DOC-11027
+(v0.1.1) retired both: the super repo became an index only,
+entries carry per-plugin `repo` URLs and no `dir`. Against
+the current index the v0.1.0 path degrades in three steps:
+`entry.get("dir", "")` resolves src to the index clone root;
+the root IS a directory, so the not-fetched guard passes; the
+root carries fleet.json but no manifest.json, so the read
+fails — and the verdict interpolates `entry.get("dir")`, the
+missing key itself, printing the literal None instead of the
+path it looked at. Reproduced byte-for-byte on this VM from
+the v0.1.0 bytes (git ca52d6f) against a current-format
+fetched index, full-id argument, before any fix.
+
+The shipped-code half: v0.1.2's `install_plugin` already
+graded the per-plugin repo correctly, but refused at check
+whenever the index had not been fetched into the manager's
+own state dir ("the fleet index has not been fetched yet —
+Refresh first") — the verb never fetched the index it grades
+against, so any cold or stale state clone dead-ended it.
+
+**The fix (this version).**
+- Refresh-first: `install_plugin` clone/pulls the fleet index
+  (`clone_or_pull(repo_url(), repo_dir())`) before grading —
+  the SOM-DOC-11016 authority discipline the CLI's grading
+  already runs. A fetch failure refuses at check naming the
+  URL, the destination path, and the git error.
+- Named-field guards: a clone manifest with no id or no
+  version, a fleet entry with no version claim, an occupant
+  manifest with no id or no version — each refuses at check
+  naming the field and the manifest path, before any
+  comparison can render it as a null.
+- Row reasons in `fleet_rows` render missing values through
+  `_shown()` ("(missing)") instead of `%r` on a null.
+- Regression: TestColdState (cold install lands, cold update
+  takes a 0.0.9-shape install to current, unreachable index
+  names URL + path) and TestVerdictHygiene (a battery of
+  failure fixtures asserting no progress line or verdict
+  contains the literal None). The v0.1.1-era
+  test_install_before_fetch_refuses is superseded — the
+  refusal it pinned is the defect — and removed.
+
+**Bootstrap note, stated plainly:** a box still running
+v0.1.0 cannot heal through this verb; its index format is
+gone. It reaches v0.1.3 through the CLI's generic update
+(which clones the manager's own repo), after which
+manager-install is self-sufficient from any state. The seed's
+manager row is bumped to 0.1.3 with the manifest so the
+bundled stand-in stops claiming 0.1.0 for this plugin.

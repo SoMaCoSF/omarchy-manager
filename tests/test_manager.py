@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Tests for somacomarchy.manager v0.1.1's logic: the fleet probe
+# Tests for somacomarchy.manager v0.1.3's logic: the fleet probe
 # (bin/manager-probe + bin/managerlib), the super-repo fetch
 # (against a real local git repo holding fleet.json only), the
 # per-plugin repo clones (real local git repos, one per plugin,
@@ -15,6 +15,12 @@
 # clone verifies; a disagreement is an unknown row with the
 # reason, never a verdict. An installed build ahead of its repo
 # (the founder's RYD branch build) is never overwritten.
+#
+# The v0.1.3 properties: the install verb fetches the fleet
+# index itself, so a cold box state installs and updates
+# (TestColdState), and no verdict the verb produces may print
+# the literal None — a failure names the path or field it
+# needed (TestVerdictHygiene).
 #
 # Run: python3 -m unittest discover -s tests -v
 
@@ -504,22 +510,167 @@ class TestInstall(FleetCase):
         self.assertIn("failed at step enable", verdict)
         self.assertIn("plugin enable", verdict)
 
-    def test_install_before_fetch_refuses(self):
-        # A second, unfetched environment: seed only. The seed
-        # names real repos, but installs run from the fetched
-        # index — the refusal is the discipline.
-        with mock.patch.dict(os.environ,
-                             {"MANAGER_STATE_DIR":
-                              os.path.join(self.tmp.name, "fresh-state")}):
-            _lines, verdict = lib.install_plugin(
-                "somacomarchy.conversation")
-        self.assertIn("failed at step check", verdict)
-        self.assertIn("Refresh", verdict)
-
     def test_install_null_repo_refuses(self):
         _lines, verdict = lib.install_plugin("somacomarchy.imbue-seat")
         self.assertIn("failed at step check", verdict)
         self.assertIn("no plugin repo", verdict)
+
+
+class TestColdState(EnvCase):
+    """The install verb from a cold box state: no state-dir
+    clone exists yet. v0.1.3 supersedes the v0.1.1 discipline
+    pinned by the old test_install_before_fetch_refuses (the
+    verb refused there with 'Refresh first'): the verb now
+    fetches the index it grades against, itself — the founder's
+    box ran the v0.1.0 verb against the post-11027 index and
+    got 'the fleet copy at None has no readable manifest.json',
+    a dead end no Refresh order could fix."""
+
+    def setUp(self):
+        super().setUp()
+        self.build_super_repo(self.build_standard_fleet())
+        self.cold_state = os.path.join(self.tmp.name, "cold-state")
+
+    def cold_env(self):
+        return mock.patch.dict(os.environ,
+                               {"MANAGER_STATE_DIR": self.cold_state})
+
+    def test_cold_install_fetches_the_index_and_lands(self):
+        with self.cold_env():
+            _lines, verdict = lib.install_plugin(
+                "somacomarchy.conversation")
+        self.assertTrue(
+            verdict.startswith("verdict: installed Conversation 0.1.0"),
+            verdict)
+        # The verb fetched the index itself — no Refresh ran.
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.cold_state, "repo", "fleet.json")))
+        man = json.load(open(os.path.join(
+            self.plugins_dir, "somacomarchy.conversation",
+            "manifest.json")))
+        self.assertEqual(man["version"], "0.1.0")
+
+    def test_cold_update_takes_an_old_install_to_current(self):
+        # The founder's shape: an old install (0.0.9 against the
+        # repo's 0.1.0), nothing fetched yet — the update role of
+        # the same verb (the CLI's verb table maps the manager's
+        # update to manager-install).
+        self.install_dir("somacomarchy.conversation", "0.0.9")
+        with self.cold_env():
+            _lines, verdict = lib.install_plugin(
+                "somacomarchy.conversation")
+        self.assertTrue(
+            verdict.startswith("verdict: updated Conversation 0.1.0"),
+            verdict)
+        backups = os.path.join(self.cold_state, "backups",
+                               "somacomarchy.conversation")
+        self.assertEqual(len(os.listdir(backups)), 1)
+        man = json.load(open(os.path.join(
+            self.plugins_dir, "somacomarchy.conversation",
+            "manifest.json")))
+        self.assertEqual(man["version"], "0.1.0")
+
+    def test_cold_unreachable_index_names_url_and_path(self):
+        # The failure fixture: the fleet copy genuinely
+        # unavailable. The verdict names the URL it tried and
+        # the path it tried to put it at — never a bare None.
+        with mock.patch.dict(os.environ, {
+                "MANAGER_STATE_DIR": self.cold_state,
+                "MANAGER_REPO_URL": "file:///nonexistent-fleet-index"}):
+            lines, verdict = lib.install_plugin(
+                "somacomarchy.conversation")
+        self.assertIn("failed at step check", verdict)
+        self.assertIn("file:///nonexistent-fleet-index", verdict)
+        self.assertIn(os.path.join(self.cold_state, "repo"), verdict)
+        self.assertNotIn("None", verdict)
+        for line in lines:
+            self.assertNotIn("None", line)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.plugins_dir, "somacomarchy.conversation")))
+
+
+class TestVerdictHygiene(FleetCase):
+    """No verdict (or progress line) the install verb produces
+    may print the literal None: a failure names the path or the
+    field it needed. Regression for the founder's box verdict
+    'the fleet copy at None has no readable manifest.json'
+    (v0.1.0 grading the post-11027 index, whose entries carry
+    no `dir` key for its verdict to interpolate)."""
+
+    def assert_clean(self, lines, verdict):
+        for text in list(lines) + [verdict]:
+            self.assertNotIn("None", text)
+
+    def rewrite_plugin_manifest(self, pid, mutate):
+        path = os.path.join(self.repo_paths[pid], "manifest.json")
+        man = json.load(open(path))
+        mutate(man)
+        json.dump(man, open(path, "w"))
+        git_commit(self.repo_paths[pid], "manifest rewrite")
+
+    def test_verdicts_never_print_none(self):
+        forma = "somacomarchy.forma"
+        # Unknown id, and the repo-less informational entry.
+        self.assert_clean(*lib.install_plugin("somacomarchy.nope"))
+        self.assert_clean(*lib.install_plugin("somacomarchy.imbue-seat"))
+        # Clone manifest id mismatch.
+        self.bump_plugin_repo(forma, "0.2.0",
+                              manifest_id="somacomarchy.impostor")
+        self.assert_clean(*lib.install_plugin(forma))
+        self.rewrite_plugin_manifest(
+            forma, lambda m: m.update(id=forma))
+        # Clone manifest with no version field: the verdict names
+        # the field and the manifest path.
+        self.rewrite_plugin_manifest(
+            forma, lambda m: m.pop("version", None))
+        lines, verdict = lib.install_plugin(forma)
+        self.assert_clean(lines, verdict)
+        self.assertIn("no version field", verdict)
+        self.assertIn("manifest.json", verdict)
+        self.rewrite_plugin_manifest(
+            forma, lambda m: m.update(version="0.2.0"))
+        # Fleet entry with no version claim.
+        original = self.fleet
+        fleet = json.loads(json.dumps(original))
+        for e in fleet:
+            if e["id"] == forma:
+                e["version"] = None
+        self.commit_super(fleet)
+        lines, verdict = lib.install_plugin(forma)
+        self.assert_clean(lines, verdict)
+        self.assertIn("no version claim", verdict)
+        self.commit_super(original)
+        # Claim/clone disagreement.
+        self.set_fleet_claim(forma, "0.3.0")
+        self.assert_clean(*lib.install_plugin(forma))
+        self.set_fleet_claim(forma, "0.2.0")
+        # Ahead install (the RYD shape).
+        self.install_dir("somacomarchy.removeyourdata", "0.5.0")
+        self.assert_clean(*lib.install_plugin(
+            "somacomarchy.removeyourdata"))
+        # Unorderable installed version.
+        self.install_dir("somacomarchy.tessera", "abc")
+        self.assert_clean(*lib.install_plugin("somacomarchy.tessera"))
+        # Occupant manifest with no id field.
+        occ = os.path.join(self.plugins_dir, forma)
+        os.makedirs(occ, exist_ok=True)
+        with open(os.path.join(occ, "manifest.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"version": "0.1.0"}, fh)
+        lines, verdict = lib.install_plugin(forma)
+        self.assert_clean(lines, verdict)
+        self.assertIn("no id field", verdict)
+        # Occupant manifest with no version field.
+        with open(os.path.join(occ, "manifest.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"id": forma}, fh)
+        lines, verdict = lib.install_plugin(forma)
+        self.assert_clean(lines, verdict)
+        self.assertIn("no version field", verdict)
+        shutil.rmtree(occ)
+        # Enable failure.
+        self._write_fake_verbs(fail_enable=True)
+        self.assert_clean(*lib.install_plugin("somacomarchy.tessera"))
 
 
 class TestStateStore(EnvCase):

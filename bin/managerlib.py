@@ -22,7 +22,14 @@ from the manifest at call time.
 Install/update clone the plugin's OWN repo into the state
 dir's clones/<id>/; the clone's root IS the plugin. The
 clone's manifest id is verified against the fleet id before
-anything is placed.
+anything is placed. The install verb refreshes the index
+clone itself before grading (refresh-first, SOM-DOC-11016):
+a cold box state is the normal first-run shape, never a dead
+end that waits for a Refresh nobody ran (v0.1.3 — the check
+step used to refuse outright when the index had not been
+fetched, and the v0.1.0 verb graded against the retired
+monorepo format and printed the missing `dir` key as the
+literal None; see BUILD.md).
 
 State from bytes, not claims: a row's state is computed from
 the CLONED repo's manifest version against the INSTALLED
@@ -99,6 +106,14 @@ def read_json_file(path):
             return json.load(fh)
     except Exception:
         return None
+
+
+def _shown(value):
+    """Render a possibly-missing field inside a verdict or a
+    row reason: a missing value names itself as (missing)
+    instead of printing the literal None — a verdict must name
+    the path or field it needed, never leak a null."""
+    return value if value not in (None, "") else "(missing)"
 
 
 def load_manifest(root_hint=None):
@@ -256,10 +271,10 @@ def fleet_rows(entries):
         row["repoVersion"] = clone.get("version")
 
         if clone.get("id") != pid:
-            row["reason"] = ("the cloned repo's manifest id is %r, "
-                             "not the fleet id %r — the fleet record "
+            row["reason"] = ("the cloned repo's manifest id is %s, "
+                             "not the fleet id %s — the fleet record "
                              "and the repo disagree"
-                             % (clone.get("id"), pid))
+                             % (_shown(clone.get("id")), pid))
             rows.append(row)
             continue
         claim = entry.get("version")
@@ -267,7 +282,8 @@ def fleet_rows(entries):
             row["reason"] = ("fleet.json claims %s but the repo's "
                              "manifest reads %s — the row states "
                              "neither until they agree"
-                             % (claim, row["repoVersion"]))
+                             % (_shown(claim),
+                                _shown(row["repoVersion"])))
             rows.append(row)
             continue
 
@@ -280,9 +296,9 @@ def fleet_rows(entries):
                                row["repoVersion"])
         if cmp is None:
             row["reason"] = ("versions cannot be ordered "
-                             "(installed %r, repo %r)"
-                             % (row["installedVersion"],
-                                row["repoVersion"]))
+                             "(installed %s, repo %s)"
+                             % (_shown(row["installedVersion"]),
+                                _shown(row["repoVersion"])))
         elif cmp == 0:
             row["state"] = "current"
         elif cmp < 0:
@@ -379,7 +395,8 @@ def fetch_repo(runner=None):
 def install_plugin(pid, runner=None):
     """Install or update one plugin from its OWN repo.
 
-    Returns (progress_lines, verdict_line). Steps: check (fleet
+    Returns (progress_lines, verdict_line). Steps: check (the
+    fleet index clone refreshed by the verb itself, fleet
     entry present, repo named, clone refreshed, clone manifest
     id verified against the fleet id, fleet claim verified
     against the clone, id-collision refusal, ahead refusal),
@@ -395,15 +412,34 @@ def install_plugin(pid, runner=None):
     def fail(step, reason):
         return lines, "verdict: failed at step %s: %s" % (step, reason)
 
+    # Refresh-first (SOM-DOC-11016's authority rule — the same
+    # discipline the CLI's grading runs): the verb fetches the
+    # index it grades against before it grades. A cold box state
+    # (no state-dir clone yet, or a clone left by an older build)
+    # is the normal shape this answers; the check step used to
+    # refuse there and dead-end the verb until a Refresh happened
+    # to land first (v0.1.3 root cause, BUILD.md).
+    ok, action, err = clone_or_pull(repo_url(), repo_dir(), runner)
+    if not ok:
+        return fail("check", "could not %s the fleet index from %s "
+                    "into %s: %s"
+                    % (action, repo_url(), repo_dir(), err))
+    lines.append("manager-install: fleet index %s: %s -> %s"
+                 % (action, repo_url(), repo_dir()))
     entries, source, _detail = load_manifest()
-    entry = next((e for e in entries if e.get("id") == pid), None)
-    if entry is None:
-        return fail("check", "no fleet entry for %s (manifest source: %s)"
-                    % (pid, source))
     if source != "super":
         return fail("check",
-                    "the fleet index has not been fetched yet — "
-                    "Refresh first (manifest source: %s)" % source)
+                    "the fleet index at %s could not be read as a "
+                    "fleet list after fetching %s — installs grade "
+                    "against the fetched index only (manifest "
+                    "source: %s)"
+                    % (os.path.join(repo_dir(), "fleet.json"),
+                       repo_url(), source))
+    entry = next((e for e in entries if e.get("id") == pid), None)
+    if entry is None:
+        return fail("check", "no fleet entry for %s in the fetched "
+                    "index at %s"
+                    % (pid, os.path.join(repo_dir(), "fleet.json")))
     url = entry.get("repo")
     if not url:
         return fail("check",
@@ -417,21 +453,41 @@ def install_plugin(pid, runner=None):
         return fail("fetch", "could not %s %s: %s" % (action, url, err))
     lines.append("manager-install: %s: %s -> %s" % (action, url, dest))
 
-    src_manifest = read_json_file(os.path.join(dest, "manifest.json"))
+    src_manifest_path = os.path.join(dest, "manifest.json")
+    src_manifest = read_json_file(src_manifest_path)
     if not isinstance(src_manifest, dict):
         return fail("check", "the cloned repo at %s has no readable "
-                    "manifest.json" % url)
-    if src_manifest.get("id") != pid:
+                    "manifest.json (looked at %s)"
+                    % (url, src_manifest_path))
+    src_id = src_manifest.get("id")
+    if not src_id:
+        return fail("check",
+                    "the cloned repo's manifest at %s carries no "
+                    "id field — refusing to install an "
+                    "unidentifiable plugin" % src_manifest_path)
+    if src_id != pid:
         return fail("check",
                     "the cloned repo's manifest id is %r, not %r — "
                     "refusing to install a mismatched plugin"
-                    % (src_manifest.get("id"), pid))
+                    % (src_id, pid))
+    repo_version = src_manifest.get("version")
+    if not repo_version:
+        return fail("check",
+                    "the cloned repo's manifest at %s carries no "
+                    "version field — refusing to install an "
+                    "unversioned build" % src_manifest_path)
     claim = entry.get("version")
-    if not versions_agree(claim, src_manifest.get("version")):
+    if not claim:
+        return fail("check",
+                    "the fleet entry for %s in %s carries no "
+                    "version claim — refusing to install on an "
+                    "unverifiable claim"
+                    % (pid, os.path.join(repo_dir(), "fleet.json")))
+    if not versions_agree(claim, repo_version):
         return fail("check",
                     "fleet.json claims %s but the repo's manifest "
                     "reads %s — refusing to install on a disagreement"
-                    % (claim, src_manifest.get("version")))
+                    % (claim, repo_version))
 
     target = os.path.join(plugins_dir(), pid)
     replacing = os.path.isdir(target)
@@ -442,13 +498,25 @@ def install_plugin(pid, runner=None):
                         "%s exists but its manifest.json cannot be "
                         "read — refusing to replace an unknown occupant"
                         % target)
-        if occupant.get("id") != pid:
+        occupant_id = occupant.get("id")
+        if occupant_id != pid:
+            if not occupant_id:
+                return fail("check",
+                            "the installed manifest at %s carries "
+                            "no id field — refusing to replace an "
+                            "unidentifiable occupant"
+                            % os.path.join(target, "manifest.json"))
             return fail("check",
                         "%s is occupied by a different plugin (%s) — "
                         "refusing to replace it"
-                        % (target, occupant.get("id")))
+                        % (target, occupant_id))
         installed_version = occupant.get("version")
-        repo_version = src_manifest.get("version")
+        if not installed_version:
+            return fail("check",
+                        "the installed manifest at %s carries no "
+                        "version field — refusing to replace what "
+                        "cannot be graded"
+                        % os.path.join(target, "manifest.json"))
         if not versions_agree(installed_version, repo_version):
             cmp = compare_versions(installed_version, repo_version)
             if cmp is None:
@@ -504,7 +572,7 @@ def install_plugin(pid, runner=None):
     lines.append("manager-install: enabled %s (rescanPlugins + "
                  "plugin enable)" % pid)
 
-    version = src_manifest.get("version", entry.get("version", "?"))
+    version = repo_version
     verb = "updated" if replacing else "installed"
     return lines, "verdict: %s %s %s — restart the shell to load it" \
         % (verb, entry.get("name", pid), version)

@@ -4,7 +4,8 @@
 from the plugin's OWN repo (founder law — the panel does all
 of it; no terminal steps left for the operator).
 
-Steps (named, in order): check (fleet entry present, repo
+Steps (named, in order): check (the fleet index clone
+refreshed by the verb itself, fleet entry present, repo
 named, the repo clone refreshed, the clone's manifest id
 verified against the fleet id, the fleet version claim verified
 against the clone, id-collision refusal, and the ahead refusal:
