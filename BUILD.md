@@ -374,3 +374,27 @@ gone. It reaches v0.1.3 through the CLI's generic update
 manager-install is self-sufficient from any state. The seed's
 manager row is bumped to 0.1.3 with the manifest so the
 bundled stand-in stops claiming 0.1.0 for this plugin.
+
+## QML load gate — v0.1.4 (2026-12-03)
+
+- **The gate (fleet law).** Founder order, 2026-12-03
+  ~04:28 PT: every panel ships with a load gate, after
+  somacomarchy.forma's panel failed to launch on the
+  founder's box for a type-mismatched QML initializer no
+  structural test could see (forma 0.4.3 proved the
+  pattern). `tests/qml_load_gate.py` loads Panel.qml, Service.qml and Content.qml
+  under a real Qt6 runtime — the fleet qml-rig's venv,
+  stubs and registered types, the surfaces' own processes
+  running against a fixture HOME — captures every Qt
+  warning, and fails on any invalid-assignment warning
+  or any surface that errors or fails to create.
+  `tests/test_manager_qml_gate.py` drives it from the suite (stated
+  skip when no rig is reachable, the fleet discipline).
+- **Result.** First run on the v0.1.3 bytes: PASS —
+  all three surfaces created, zero component errors,
+  zero invalid assignments, no warnings beyond the rig
+  stub's own notices. No defect found; no QML changed.
+- **Grades, honestly.** Suite tally in the ship record.
+  The gate proves the surfaces INSTANTIATE under a real
+  Qt runtime; layout, look and feel on the device remain
+  the founder's box grade, as every wave before.
