@@ -1,0 +1,70 @@
+{
+ "container": {
+  "artifacts": [
+   {
+    "label": "Fleet index",
+    "location": "stateDir",
+    "pattern": "repo/fleet.json",
+    "stateKey": "somacomarchy-manager"
+   }
+  ],
+  "capabilities": [
+   "detach",
+   "duplicate",
+   "artifacts"
+  ],
+  "content": "Content.qml",
+  "keys": [
+   {
+    "action": "ui.nextItem",
+    "context": "fleet list focused",
+    "gloss": "Next plugin in the fleet list",
+    "key": "Down",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.prevItem",
+    "context": "fleet list focused",
+    "gloss": "Previous plugin in the fleet list",
+    "key": "Up",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.nextItem",
+    "context": "fleet list focused",
+    "gloss": "Next plugin in the fleet list",
+    "key": "j",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.prevItem",
+    "context": "fleet list focused",
+    "gloss": "Previous plugin in the fleet list",
+    "key": "k",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/manager-fetch",
+    "gloss": "Refresh the fleet list",
+    "key": "Ctrl+R",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/manager-install",
+    "context": "fleet list focused",
+    "gloss": "Install or update the selected plugin (manager-install <plugin-id>)",
+    "key": "Return",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/manager-probe",
+    "gloss": "Re-probe the fleet: per-row update state (the manager has no separate update-check verb)",
+    "key": "Ctrl+U",
+    "scope": "panel"
+   }
+  ]
+ },
+ "description": "the fleet's view of itself: every plugin's state computed from bytes against the fetched index, installs from each plugin's own repo \u2014 Mission Control's data source (SOM-DOC-11051)",
+ "displayName": "Manager",
+ "surface": "manager"
+}

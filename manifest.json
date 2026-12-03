@@ -1,1 +1,18 @@
-{"author":"SoMaCoSF","description":"The Somacomarchy panel: one surface that manages the whole SoMaCoSF Omarchy plugin fleet. The fleet list comes from the fleet index (SoMaCoSF/somacomarchy-plugins, fleet.json — an index that carries no plugin code) fetched into this plugin's state dir, never from a list baked into the panel. Every plugin installs from its OWN repo: an install clones that repo, verifies the clone's manifest id against the fleet id, and copies the clone root into ~/.config/omarchy/plugins/<id>/ (a replaced install is snapshotted to this plugin's state-dir backups, never inside the plugins dir), then enables via omarchy-shell shell rescanPlugins and omarchy plugin enable. Row state is computed from bytes, the cloned repo's manifest against the installed manifest, in the fleet update contract's vocabulary (SOM-DOC-11016): fleet.json's version is a claim the clone verifies, a disagreement reads unknown with the reason, and an installed build ahead of the repo is never overwritten. Entries with no repo (Imbue Seat, Imbue Theme) are informational rows with their note and no install control. Every setting is a panel control persisted by the panel itself.","entryPoints":{"panel":"Panel.qml","service":"Service.qml"},"id":"somacomarchy.manager","keepLoaded":true,"kinds":["service","panel"],"license":"MIT","name":"Somacomarchy","schemaVersion":1,"version":"0.1.1"}
+{
+ "author": "SoMaCoSF",
+ "description": "The Somacomarchy panel: one surface that manages the whole SoMaCoSF Omarchy plugin fleet. The fleet list comes from the fleet index (SoMaCoSF/somacomarchy-plugins, fleet.json \u2014 an index that carries no plugin code) fetched into this plugin's state dir, never from a list baked into the panel. Every plugin installs from its OWN repo: an install clones that repo, verifies the clone's manifest id against the fleet id, and copies the clone root into ~/.config/omarchy/plugins/<id>/ (a replaced install is snapshotted to this plugin's state-dir backups, never inside the plugins dir), then enables via omarchy-shell shell rescanPlugins and omarchy plugin enable. Row state is computed from bytes, the cloned repo's manifest against the installed manifest, in the fleet update contract's vocabulary (SOM-DOC-11016): fleet.json's version is a claim the clone verifies, a disagreement reads unknown with the reason, and an installed build ahead of the repo is never overwritten. Entries with no repo (Imbue Seat, Imbue Theme) are informational rows with their note and no install control. Every setting is a panel control persisted by the panel itself.",
+ "entryPoints": {
+  "panel": "Panel.qml",
+  "service": "Service.qml"
+ },
+ "id": "somacomarchy.manager",
+ "keepLoaded": true,
+ "kinds": [
+  "service",
+  "panel"
+ ],
+ "license": "MIT",
+ "name": "Somacomarchy",
+ "schemaVersion": 1,
+ "version": "0.1.2"
+}

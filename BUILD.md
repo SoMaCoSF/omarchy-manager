@@ -282,3 +282,23 @@ Honest remainders, v0.1.1:
 - The v0.1.0 remainders that were not about the fleet source
   stand: no uninstall, no bar-widget placement, no unprompted
   shell restart.
+
+## Container registration — v0.1.2 (2026-12-03, SOM-DOC-11054/11056)
+
+The panel now carries a `chat-surface.json` registration and a
+`Content.qml`, so the container can host it. The container
+section declares content `Content.qml`, capabilities detach +
+duplicate + artifacts, the full SOM-DOC-11058 key map (7
+keys), and one artifact: the fetched fleet index itself
+(`repo/fleet.json` under this panel's state dir, stateKey
+`somacomarchy-manager`). No chat fields: the manager is not
+a chat host.
+
+The contained seat renders the fleet's rows from the panel's
+own probe — each row's state computed from bytes, with the
+view's source (fetched vs seed) named on its face — and
+carries the one refresh act, `bin/manager-fetch` (Ctrl+R).
+Installs stay per-row taps in the standalone panel: the map
+invents no apply-all verb (KB8 honesty) and this seat offers
+none. This view is Mission Control's data source (CT34); the
+seat is its standing. QML rendering UNVERIFIED until the box.
