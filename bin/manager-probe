@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+"""somacomarchy.manager probe: print ONE JSON status object for
+the panel.
+
+Everything the panel knows comes from this script, and all of it
+is read from real surfaces:
+  - the fleet: the monorepo manifest (fleet.json in the fetched
+    clone under the state dir), or the bundled seed until a real
+    manifest has been fetched — the JSON says which, in `source`.
+  - installed state: ~/.config/omarchy/plugins/<id>/manifest.json
+    per fleet entry; enabled state read from shell.json when the
+    id appears there (null when it cannot be read, never guessed).
+  - settings: this panel's own state (bin/manager-state get).
+The QML never invents state: a field this script could not read
+stays null/empty and the panel says so.
+
+Usage: manager-probe
+Exit code is always 0; failures are fields in the JSON.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import managerlib as lib  # noqa: E402
+
+
+def read_settings():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        proc = subprocess.run([os.path.join(here, "manager-state"), "get"],
+                              capture_output=True, text=True, timeout=5)
+        data = json.loads(proc.stdout)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def build_status():
+    entries, source, detail = lib.load_manifest()
+    return {
+        "source": source,
+        "sourceDetail": detail,
+        "repoUrl": lib.repo_url(),
+        "repoFetched": os.path.isfile(
+            os.path.join(lib.repo_dir(), "fleet.json")),
+        "settings": read_settings(),
+        "fleet": lib.fleet_rows(entries),
+    }
+
+
+def main():
+    try:
+        print(json.dumps(build_status()))
+    except Exception as exc:  # the probe never crashes the panel
+        print(json.dumps({"error": "probe failed: %s" % exc,
+                          "source": "none", "fleet": []}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

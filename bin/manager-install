@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11023 | somacomarchy.manager | SoMaCoSF
+"""somacomarchy.manager install/update: one plugin, end to end,
+from the fetched monorepo copy (founder law — the panel does all
+of it; no terminal steps left for the operator).
+
+Steps (named, in order): check (fleet entry present, source
+manifest id matches, id-collision refusal), snapshot (a replaced
+install is copied to the state dir's backups/ — NEVER inside
+~/.config/omarchy/plugins, where a backup is a second manifest
+with the same id and breaks `omarchy plugin add`), copy, enable
+(`omarchy-shell shell rescanPlugins`, then `omarchy plugin
+enable <id>` — the by-hand enable route documented in the
+Tessera panel's README).
+
+Progress lines on stdout, then exactly one final line:
+  verdict: installed <Name> <version> — restart the shell to load it
+  verdict: updated <Name> <version> — restart the shell to load it
+  verdict: failed at step <step>: <reason>
+Exit 0 on every handled path.
+
+Usage: manager-install <plugin-id>
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import managerlib as lib  # noqa: E402
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("verdict: failed at step check: usage: "
+              "manager-install <plugin-id>")
+        return 0
+    lines, verdict = lib.install_plugin(argv[1])
+    for line in lines:
+        print(line)
+    print(verdict)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
