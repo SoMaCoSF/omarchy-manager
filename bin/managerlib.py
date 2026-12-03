@@ -22,14 +22,16 @@ from the manifest at call time.
 Install/update clone the plugin's OWN repo into the state
 dir's clones/<id>/; the clone's root IS the plugin. The
 clone's manifest id is verified against the fleet id before
-anything is placed. The install verb refreshes the index
-clone itself before grading (refresh-first, SOM-DOC-11016):
-a cold box state is the normal first-run shape, never a dead
-end that waits for a Refresh nobody ran (v0.1.3 — the check
-step used to refuse outright when the index had not been
-fetched, and the v0.1.0 verb graded against the retired
-monorepo format and printed the missing `dir` key as the
-literal None; see BUILD.md).
+anything is placed. The install verb runs fetch_repo()
+itself before grading (refresh-first, SOM-DOC-11016): a
+cold box state is the normal first-run shape, never a dead
+end that waits for a Refresh nobody ran, and a warm state
+dir is never graded stale either (v0.1.3 — the check step
+used to refuse outright when the index had not been fetched,
+and the v0.1.0 verb graded against the retired monorepo
+format and printed the missing `dir` key as the literal
+None; v0.1.5 — the verb graded the fetched copy the last
+Refresh left behind instead of fetching; see BUILD.md).
 
 State from bytes, not claims: a row's state is computed from
 the CLONED repo's manifest version against the INSTALLED
@@ -396,8 +398,8 @@ def install_plugin(pid, runner=None):
     """Install or update one plugin from its OWN repo.
 
     Returns (progress_lines, verdict_line). Steps: check (the
-    fleet index clone refreshed by the verb itself, fleet
-    entry present, repo named, clone refreshed, clone manifest
+    fleet index fetched by the verb itself via fetch_repo(),
+    fleet entry present, repo named, clone refreshed, clone manifest
     id verified against the fleet id, fleet claim verified
     against the clone, id-collision refusal, ahead refusal),
     snapshot (backup OUTSIDE the plugins dir), copy, enable
@@ -413,19 +415,27 @@ def install_plugin(pid, runner=None):
         return lines, "verdict: failed at step %s: %s" % (step, reason)
 
     # Refresh-first (SOM-DOC-11016's authority rule — the same
-    # discipline the CLI's grading runs): the verb fetches the
-    # index it grades against before it grades. A cold box state
-    # (no state-dir clone yet, or a clone left by an older build)
-    # is the normal shape this answers; the check step used to
-    # refuse there and dead-end the verb until a Refresh happened
-    # to land first (v0.1.3 root cause, BUILD.md).
-    ok, action, err = clone_or_pull(repo_url(), repo_dir(), runner)
-    if not ok:
-        return fail("check", "could not %s the fleet index from %s "
-                    "into %s: %s"
-                    % (action, repo_url(), repo_dir(), err))
+    # discipline the CLI's grading runs): the verb runs its own
+    # fetch_repo() — the same fetch the Refresh button runs —
+    # before it grades anything, so the disagreement check reads
+    # the freshly fetched fleet.json, never the copy a previous
+    # fetch happened to leave in the state dir. The update-all
+    # rehearsal convicted the older shape (2026-12-03): the verb
+    # graded the state-dir copy, the copy claimed 0.1.1 against
+    # the repo's 0.1.4, and the refusal it printed was a verdict
+    # about stale bytes. A fetch failure is a named refusal
+    # here, never a silent grade against the stale copy. (The
+    # cold-state half of this discipline landed in v0.1.3,
+    # BUILD.md.)
+    fetched = fetch_repo(runner)
+    if not fetched.get("ok"):
+        return fail("check", "could not fetch the fleet index "
+                    "from %s into %s: %s"
+                    % (repo_url(), repo_dir(),
+                       fetched.get("error")
+                       or "the fetch failed without a reason"))
     lines.append("manager-install: fleet index %s: %s -> %s"
-                 % (action, repo_url(), repo_dir()))
+                 % (fetched.get("action"), repo_url(), repo_dir()))
     entries, source, _detail = load_manifest()
     if source != "super":
         return fail("check",

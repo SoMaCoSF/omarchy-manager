@@ -398,3 +398,53 @@ bundled stand-in stops claiming 0.1.0 for this plugin.
   The gate proves the surfaces INSTANTIATE under a real
   Qt runtime; layout, look and feel on the device remain
   the founder's box grade, as every wave before.
+
+## v0.1.5 — the dishonest verdict: root cause and fix (2026-12-03)
+
+- **The conviction (update-all rehearsal, 2026-12-03).** In a
+  sandbox HOME with the fleet installed one version back, the
+  rehearsal's `update --all` ran this verb for the manager row
+  and it printed `failed at step check: fleet.json claims
+  0.1.1 but the repo's manifest reads 0.1.4 — refusing to
+  install on a disagreement`, while the pass reported the row
+  updated. Two roots, both in this verb:
+- **Root 1: the check graded a stale copy.** The disagreement
+  check read the state dir's fetched fleet.json — bytes whose
+  freshness depended on when a Refresh last ran — instead of
+  fetching first. The verb now runs its own `fetch_repo()`
+  (the same fetch the Refresh button runs) before
+  `load_manifest()` grades anything, so the check reads the
+  freshly fetched index. A fetch failure is a named refusal at
+  step check, never a silent grade against the stale copy.
+  Fixture: TestInstallFreshFacts seeds the state-dir copy
+  with the box's exact stale claim (0.1.1 against the repo's
+  0.2.0, the live index agreeing with the repo) and the
+  install proceeds on fresh facts.
+- **Root 2: the exit lied.** The verb exited 0 on every
+  handled path by design, failure verdicts included — so a
+  pass that read the exit reported a refused row as updated.
+  The verdict line stays the operator's receipt; the exit now
+  agrees with it: 0 only on installed/updated, 1 on any
+  `verdict: failed` (usage included). Fixtures:
+  TestVerbExitCodes runs the verb as a subprocess — success
+  exits 0; a fetch failure and a genuine disagreement on
+  fresh facts each refuse with exit 1 and install nothing.
+- **The audit (same two shapes, every verb).**
+  `manager-fetch` printed its failure as the JSON `ok` field
+  and exited 0: its exit now grades the same `ok` (the JSON
+  still carries the reason; the panel reads the field, so its
+  surface is unchanged). `manager-restart` printed "restart
+  the shell by hand" when the omarchy CLI was missing — no
+  restart scheduled — and exited 0: that path now exits 1
+  (the MANAGER_NO_RESTART dry run still exits 0; it does
+  exactly what it prints). `manager-probe` is unchanged: it
+  issues no act and no verdict a pass consumes, and its
+  `source` field names the freshness of what it read
+  (super/seed/none) on its face. `manager-state` already
+  exited 2 on every failure path.
+- **Seed.** The bundled seed's manager row moves to 0.1.5
+  with the manifest, per the v0.1.3 precedent.
+- **Grades, honestly.** Suite 31/31 in tree and from a fresh
+  clone of the pushed head (the QML load gate's stated rig
+  skip applies in the clone, as before). Device behavior is
+  the founder's box grade, as every wave before.

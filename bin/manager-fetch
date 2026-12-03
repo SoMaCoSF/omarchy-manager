@@ -6,8 +6,10 @@ README, no plugin code) into the plugin's state dir, then clone
 or pull every plugin's OWN repo beside it, so rows and installs
 read from local bytes. Prints ONE JSON result object (`ok`
 grades the index fetch; per-plugin clone outcomes ride in
-`plugins`); exit 0 on every handled path — failure is a field,
-with its reason.
+`plugins`); the exit code grades the same `ok` — 0 when the
+index fetched, 1 when it did not — so a caller that reads
+only the exit is told the same truth as one that parses the
+object (the JSON still carries the reason; v0.1.5).
 
 Usage: manager-fetch
 """
@@ -21,8 +23,9 @@ import managerlib as lib  # noqa: E402
 
 
 def main():
-    print(json.dumps(lib.fetch_repo()))
-    return 0
+    result = lib.fetch_repo()
+    print(json.dumps(result))
+    return 0 if result.get("ok") else 1
 
 
 if __name__ == "__main__":

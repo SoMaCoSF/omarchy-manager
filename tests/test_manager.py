@@ -22,6 +22,13 @@
 # the literal None — a failure names the path or field it
 # needed (TestVerdictHygiene).
 #
+# The v0.1.5 properties (the update-all rehearsal's conviction):
+# the install verb runs fetch_repo() before grading, so a
+# STALE fetched copy in the state dir never grades an install
+# (TestInstallFreshFacts), and the verbs' exit codes agree
+# with their verdicts — a failed verdict exits non-zero
+# (TestVerbExitCodes).
+#
 # Run: python3 -m unittest discover -s tests -v
 
 import importlib.machinery
@@ -671,6 +678,111 @@ class TestVerdictHygiene(FleetCase):
         # Enable failure.
         self._write_fake_verbs(fail_enable=True)
         self.assert_clean(*lib.install_plugin("somacomarchy.tessera"))
+
+
+class TestInstallFreshFacts(FleetCase):
+    """The box shape the update-all rehearsal convicted
+    (2026-12-03): the state dir's fetched copy of the index is
+    stale — it claims forma 0.1.1 while the repo's manifest
+    reads 0.2.0 — but the LIVE index agrees with the repo. The
+    old verb graded the stale copy and refused on a
+    disagreement that fresh facts did not contain. No Refresh
+    runs here: the install verb must fetch first and grade
+    the fresh facts."""
+
+    def test_stale_fetched_copy_does_not_grade_the_install(self):
+        # Seed the stale copy: fetch while the index carries
+        # the stale claim, then correct the index upstream.
+        self.set_fleet_claim("somacomarchy.forma", "0.1.1")
+        self.fetch()
+        entries, source, _detail = lib.load_manifest()
+        stale = next(e["version"] for e in entries
+                     if e["id"] == "somacomarchy.forma")
+        self.assertEqual(stale, "0.1.1")
+        self.set_fleet_claim("somacomarchy.forma", "0.2.0")
+        _lines, verdict = lib.install_plugin("somacomarchy.forma")
+        self.assertTrue(
+            verdict.startswith("verdict: installed Forma 0.2.0"),
+            verdict)
+        man = json.load(open(os.path.join(
+            self.plugins_dir, "somacomarchy.forma",
+            "manifest.json")))
+        self.assertEqual(man["version"], "0.2.0")
+        # The copy on disk is fresh afterwards.
+        entries, source, _detail = lib.load_manifest()
+        fresh = next(e["version"] for e in entries
+                     if e["id"] == "somacomarchy.forma")
+        self.assertEqual(fresh, "0.2.0")
+
+
+class TestVerbExitCodes(EnvCase):
+    """The verbs as an automated pass runs them: subprocesses.
+    The verdict line (or the fetch object's `ok`) is the
+    operator's receipt; the exit code is what a pass reads.
+    The two must agree — before v0.1.5 manager-install exited
+    0 on every handled path, and the update pass reported a
+    refused row as updated."""
+
+    def setUp(self):
+        super().setUp()
+        self.build_super_repo(self.build_standard_fleet())
+
+    def run_bin(self, name, *args, extra_env=None):
+        env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run([os.path.join(BIN, name)] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def test_install_success_exits_zero(self):
+        out = self.run_bin("manager-install",
+                           "somacomarchy.conversation")
+        self.assertEqual(out.returncode, 0,
+                         out.stdout + out.stderr)
+        self.assertIn("verdict: installed Conversation 0.1.0",
+                      out.stdout)
+
+    def test_install_fetch_failure_refuses_nonzero_installs_nothing(self):
+        out = self.run_bin(
+            "manager-install", "somacomarchy.conversation",
+            extra_env={"MANAGER_REPO_URL":
+                       "file:///nonexistent-fleet-index"})
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("verdict: failed at step check", out.stdout)
+        self.assertIn("could not fetch the fleet index",
+                      out.stdout)
+        self.assertIn("file:///nonexistent-fleet-index", out.stdout)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.plugins_dir, "somacomarchy.conversation")))
+
+    def test_install_fresh_disagreement_refuses_nonzero(self):
+        # Fresh facts, genuine disagreement: the live index
+        # claims 0.3.0, the repo's manifest reads 0.2.0.
+        self.set_fleet_claim("somacomarchy.forma", "0.3.0")
+        out = self.run_bin("manager-install", "somacomarchy.forma")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("verdict: failed at step check", out.stdout)
+        self.assertIn("disagreement", out.stdout)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.plugins_dir, "somacomarchy.forma")))
+
+    def test_install_usage_exits_nonzero(self):
+        out = self.run_bin("manager-install")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("verdict: failed at step check: usage",
+                      out.stdout)
+
+    def test_fetch_exit_grades_ok(self):
+        out = self.run_bin("manager-fetch")
+        self.assertEqual(out.returncode, 0,
+                         out.stdout + out.stderr)
+        self.assertTrue(json.loads(out.stdout)["ok"])
+        out = self.run_bin(
+            "manager-fetch",
+            extra_env={"MANAGER_REPO_URL":
+                       "file:///nonexistent-fleet-index"})
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(json.loads(out.stdout)["ok"])
 
 
 class TestStateStore(EnvCase):

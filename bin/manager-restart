@@ -16,7 +16,9 @@ fi
 
 if ! command -v omarchy >/dev/null 2>&1; then
   echo "manager-restart: omarchy CLI not on PATH — restart the shell by hand"
-  exit 0
+  # No restart was scheduled: the exit says so (v0.1.5 — a
+  # failed act does not exit 0).
+  exit 1
 fi
 
 setsid nohup bash -c 'sleep 2; omarchy restart shell' >/dev/null 2>&1 &

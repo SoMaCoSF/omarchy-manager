@@ -4,8 +4,8 @@
 from the plugin's OWN repo (founder law — the panel does all
 of it; no terminal steps left for the operator).
 
-Steps (named, in order): check (the fleet index clone
-refreshed by the verb itself, fleet entry present, repo
+Steps (named, in order): check (the fleet index fetched by
+the verb itself via fetch_repo(), fleet entry present, repo
 named, the repo clone refreshed, the clone's manifest id
 verified against the fleet id, the fleet version claim verified
 against the clone, id-collision refusal, and the ahead refusal:
@@ -22,7 +22,12 @@ Progress lines on stdout, then exactly one final line:
   verdict: installed <Name> <version> — restart the shell to load it
   verdict: updated <Name> <version> — restart the shell to load it
   verdict: failed at step <step>: <reason>
-Exit 0 on every handled path.
+The verdict line is the operator's receipt; the exit code is
+what an automated pass reads, and the two agree: 0 only on an
+installed/updated verdict, 1 on any failed verdict (usage
+included). Before v0.1.5 the verb exited 0 on failure by
+design, and an update pass that trusted the exit reported a
+refused row as updated.
 
 Usage: manager-install <plugin-id>
 """
@@ -38,12 +43,12 @@ def main(argv):
     if len(argv) != 2:
         print("verdict: failed at step check: usage: "
               "manager-install <plugin-id>")
-        return 0
+        return 1
     lines, verdict = lib.install_plugin(argv[1])
     for line in lines:
         print(line)
     print(verdict)
-    return 0
+    return 1 if verdict.startswith("verdict: failed") else 0
 
 
 if __name__ == "__main__":
